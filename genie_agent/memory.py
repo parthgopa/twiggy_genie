@@ -11,8 +11,10 @@ import httpx
 
 if __package__:
     from .auth import AuthUser, get_twiggy_api_url
+    from .guardrails import sanitize_prompt_inline_field
 else:
     from auth import AuthUser, get_twiggy_api_url
+    from guardrails import sanitize_prompt_inline_field
 
 _HISTORY_QUERY_RE = re.compile(
     r"\b("
@@ -55,9 +57,10 @@ def summarize_preference_memory(
             if isinstance(raw_total, (int, float)):
                 total_spend += int(round(raw_total))
 
-            restaurant_name = str(
-                order.get("restaurant_name") or order.get("restaurant_id") or ""
-            ).strip()
+            restaurant_name = sanitize_prompt_inline_field(
+                order.get("restaurant_name") or order.get("restaurant_id") or "",
+                max_len=100,
+            )
             if restaurant_name:
                 restaurant_counts[restaurant_name] += 1
 
@@ -66,7 +69,10 @@ def summarize_preference_memory(
                 for item in items:
                     if not isinstance(item, dict):
                         continue
-                    dish_name = str(item.get("dish_name") or item.get("name") or "").strip()
+                    dish_name = sanitize_prompt_inline_field(
+                        item.get("dish_name") or item.get("name") or "",
+                        max_len=100,
+                    )
                     if not dish_name:
                         continue
                     qty = item.get("quantity", 1)
@@ -101,13 +107,16 @@ def summarize_preference_memory(
         for order in orders[:4]:
             if not isinstance(order, dict):
                 continue
-            oid = str(order.get("order_id") or "")
-            rname = str(order.get("restaurant_name") or order.get("restaurant_id") or "")
-            st = str(order.get("status") or "")
+            oid = sanitize_prompt_inline_field(order.get("order_id") or "", max_len=32)
+            rname = sanitize_prompt_inline_field(
+                order.get("restaurant_name") or order.get("restaurant_id") or "",
+                max_len=100,
+            )
+            st = sanitize_prompt_inline_field(order.get("status") or "", max_len=32)
             tot = order.get("total_amount", 0)
             items = order.get("items") or []
             item_desc = ", ".join(
-                f"{it.get('quantity', 1)}x {it.get('dish_name', 'Item')} (₹{it.get('line_total', 0)})"
+                f"{it.get('quantity', 1)}x {sanitize_prompt_inline_field(it.get('dish_name', 'Item'), max_len=80)} (₹{it.get('line_total', 0)})"
                 for it in items[:5]
                 if isinstance(it, dict)
             )
@@ -123,17 +132,21 @@ def summarize_preference_memory(
         for g in group_orders[:4]:
             if not isinstance(g, dict):
                 continue
-            code = str(g.get("code") or "")
-            title = str(g.get("title") or "Group Order")
-            st = str(g.get("status") or "")
-            rname = str(g.get("restaurant_name") or g.get("city") or "No kitchen yet")
+            code = sanitize_prompt_inline_field(g.get("code") or "", max_len=24)
+            title = sanitize_prompt_inline_field(g.get("title") or "Group Order", max_len=100) or "Group Order"
+            st = sanitize_prompt_inline_field(g.get("status") or "", max_len=32)
+            rname = sanitize_prompt_inline_field(
+                g.get("restaurant_name") or g.get("city") or "No kitchen yet",
+                max_len=100,
+            )
             tot = g.get("total_amount", 0)
-            placed_oid = g.get("placed_order_id") or ""
+            placed_oid = sanitize_prompt_inline_field(g.get("placed_order_id") or "", max_len=32)
             members = g.get("members") or []
             m_count = len(members) if isinstance(members, list) else 0
             items = g.get("items") or []
             item_desc = ", ".join(
-                f"{it.get('quantity', 1)}x {it.get('dish_name', 'Item')} ({str(it.get('member_name') or '').split(' ')[0]})"
+                f"{it.get('quantity', 1)}x {sanitize_prompt_inline_field(it.get('dish_name', 'Item'), max_len=80)} "
+                f"({sanitize_prompt_inline_field(str(it.get('member_name') or '').split(' ')[0], max_len=32)})"
                 for it in items[:6]
                 if isinstance(it, dict)
             )

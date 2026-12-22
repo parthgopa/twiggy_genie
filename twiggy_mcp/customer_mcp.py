@@ -12,7 +12,7 @@ from fastmcp import FastMCP
 
 from auth import AuthContext, McpAuthError, create_api_client, require_customer_auth
 from database import log_mcp_tool_call
-from security import sanitize_restaurant_dict, sanitize_untrusted_text
+from security import sanitize_restaurant_dict, sanitize_untrusted_payload, sanitize_untrusted_text
 
 customer_mcp = FastMCP("Twiggy Genie Food Ordering")
 
@@ -516,7 +516,8 @@ async def add_to_cart(
                 error_code = err_payload["error_code"]
                 return err_payload
 
-            return {"ok": True, "cart": resp.json()}
+            clean_cart, _, _ = sanitize_untrusted_payload(resp.json())
+            return {"ok": True, "cart": clean_cart}
     except httpx.HTTPError as exc:
         status_label = "error"
         error_code = "UPSTREAM_API_ERROR"
@@ -561,7 +562,8 @@ async def view_cart() -> dict[str, Any]:
                 error_code = err_payload["error_code"]
                 return err_payload
 
-            return {"ok": True, "cart": resp.json()}
+            clean_cart, _, _ = sanitize_untrusted_payload(resp.json())
+            return {"ok": True, "cart": clean_cart}
     except httpx.HTTPError as exc:
         status_label = "error"
         error_code = "UPSTREAM_API_ERROR"
@@ -606,7 +608,7 @@ async def preview_order() -> dict[str, Any]:
                 error_code = err_payload["error_code"]
                 return err_payload
 
-            data = resp.json()
+            data, _, _ = sanitize_untrusted_payload(resp.json())
             return {"ok": True, **data}
     except httpx.HTTPError as exc:
         status_label = "error"
@@ -672,7 +674,7 @@ async def place_order(
                 error_code = err_payload["error_code"]
                 return err_payload
 
-            data = resp.json()
+            data, _, _ = sanitize_untrusted_payload(resp.json())
             return {"ok": True, **data}
     except httpx.HTTPError as exc:
         status_label = "error"
@@ -729,7 +731,7 @@ async def track_order(order_id: str) -> dict[str, Any]:
                 error_code = err_payload["error_code"]
                 return err_payload
 
-            data = resp.json()
+            data, _, _ = sanitize_untrusted_payload(resp.json())
             return {"ok": True, **data}
     except httpx.HTTPError as exc:
         status_label = "error"
@@ -786,7 +788,7 @@ async def cancel_order(order_id: str) -> dict[str, Any]:
                 error_code = err_payload["error_code"]
                 return err_payload
 
-            data = resp.json()
+            data, _, _ = sanitize_untrusted_payload(resp.json())
             return {"ok": True, **data}
     except httpx.HTTPError as exc:
         status_label = "error"

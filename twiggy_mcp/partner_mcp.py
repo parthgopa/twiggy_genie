@@ -12,6 +12,7 @@ from fastmcp import FastMCP
 
 from auth import AuthContext, McpAuthError, create_api_client, require_partner_auth
 from database import log_mcp_tool_call
+from security import sanitize_untrusted_payload
 
 partner_mcp = FastMCP("Twiggy Restaurant Partner Ops")
 
@@ -170,7 +171,7 @@ async def _execute_partner_request(
         return None, {"ok": False, "error_code": error_code, "message": message}
 
     try:
-        data = response.json()
+        raw_data = response.json()
     except Exception:
         await log_mcp_tool_call(
             user_id=user_id,
@@ -186,6 +187,8 @@ async def _execute_partner_request(
             "message": "Received a non-JSON response from Twiggy Commerce API.",
         }
 
+    data, inj_detected, inj_flags = sanitize_untrusted_payload(raw_data)
+
     await log_mcp_tool_call(
         user_id=user_id,
         track="partner",
@@ -193,6 +196,8 @@ async def _execute_partner_request(
         status="ok",
         error_code=None,
         latency_ms=latency_ms,
+        injection_detected=inj_detected,
+        injection_flags=inj_flags or None,
     )
     return data, None
 

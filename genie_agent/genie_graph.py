@@ -25,6 +25,7 @@ if __package__:
         build_genie_system_prompt,
         evaluate_place_order_gate,
         is_explicit_confirmation,
+        strip_external_markdown_images,
         wrap_untrusted_tool_data,
     )
     from .mcp_client import GenieMcpClient
@@ -38,6 +39,7 @@ else:
         build_genie_system_prompt,
         evaluate_place_order_gate,
         is_explicit_confirmation,
+        strip_external_markdown_images,
         wrap_untrusted_tool_data,
     )
     from mcp_client import GenieMcpClient
@@ -385,8 +387,12 @@ async def run_genie_turn(
         message=message,
     )
 
+    prior_pending_confirmation_id = pending_confirmation_id
+    prior_pending_total = pending_total_amount
     had_prior_preview = bool(pending_confirmation_id)
     cart_mutated_this_turn = False
+    place_order_failed_this_turn = False
+    harmless_refresh_used_this_turn = False
     gate_state = ConfirmationGateState(
         pending_confirmation_id=pending_confirmation_id,
         pending_total_amount=pending_total_amount,
@@ -434,7 +440,8 @@ async def run_genie_turn(
         return {"messages": [response]}
 
     async def tools_node(state: _GenieGraphState) -> dict[str, Any]:
-        nonlocal captured_cart, captured_preview, captured_order, high_value_prompted_this_turn, cart_mutated_this_turn
+        nonlocal captured_cart, captured_preview, captured_order, high_value_prompted_this_turn
+        nonlocal cart_mutated_this_turn, had_prior_preview, place_order_failed_this_turn, harmless_refresh_used_this_turn
 
         last_message = state["messages"][-1]
         requested_calls = getattr(last_message, "tool_calls", None) or []
@@ -509,9 +516,16 @@ async def run_genie_turn(
                         }
                     else:
                         mcp = await get_mcp()
-                        effective_conf_id = requested_conf_id or (
-                            gate_state.pending_confirmation_id or ""
-                        )
+                        # Cryptographic cart-hash defense: if LLM redundantly called preview_order
+                        # before place_order on "yes", bind place_order to the ORIGINAL confirmed
+                        # prior_pending_confirmation_id so any out-of-band cart mutation (even of
+                        # identical price) is deterministically rejected by PostgreSQL cart_hash!
+                        if harmless_refresh_used_this_turn and prior_pending_confirmation_id:
+                            effective_conf_id = prior_pending_confirmation_id
+                        else:
+                            effective_conf_id = requested_conf_id or (
+                                gate_state.pending_confirmation_id or ""
+                            )
                         # Strictly forward ONLY confirmation_id & high_value_confirmed (never delivery_address).
                         result, latency_ms = await mcp.call_tool(
                             "place_order",
@@ -525,9 +539,33 @@ async def run_genie_turn(
                 result, latency_ms = await mcp.call_tool(tool_name, tool_args)
 
             is_ok = bool(result.get("ok", False))
+            if not is_ok and tool_name == "place_order" and not blocked_by_gate:
+                err_code = str(result.get("error_code") or "")
+                if err_code in {
+                    "CART_MODIFIED_AFTER_PREVIEW",
+                    "INVALID_CONFIRMATION_ID",
+                    "CONFIRMATION_EXPIRED",
+                    "CONFIRMATION_ALREADY_USED",
+                    "CONFIRMATION_FORBIDDEN",
+                    "EMPTY_CART",
+                }:
+                    # Invalidate stale prior preview immediately so a subsequent preview_order
+                    # in this turn CANNOT bypass confirmation via is_harmless_refresh!
+                    place_order_failed_this_turn = True
+                    had_prior_preview = False
+                    harmless_refresh_used_this_turn = False
+                    gate_state.pending_confirmation_id = None
+                    gate_state.pending_total_amount = None
+                    gate_state.pending_high_value = False
+                    gate_state.high_value_prompted = False
+                    gate_state.preview_created_this_turn = False
+                    high_value_prompted_this_turn = False
+
             if is_ok:
                 if tool_name == "add_to_cart":
                     cart_mutated_this_turn = True
+                    had_prior_preview = False
+                    harmless_refresh_used_this_turn = False
                     gate_state.pending_confirmation_id = None
                     gate_state.pending_total_amount = None
                     gate_state.pending_high_value = False
@@ -552,12 +590,17 @@ async def run_genie_turn(
                     is_harmless_refresh = (
                         had_prior_preview
                         and not cart_mutated_this_turn
+                        and not place_order_failed_this_turn
+                        and (prior_pending_total is None or parsed_total == prior_pending_total)
                         and is_explicit_confirmation(message)
                     )
                     gate_state.pending_confirmation_id = str(conf_id) if conf_id else None
                     gate_state.pending_total_amount = parsed_total
                     gate_state.pending_high_value = requires_hv
-                    if not is_harmless_refresh:
+                    if is_harmless_refresh:
+                        harmless_refresh_used_this_turn = True
+                    else:
+                        harmless_refresh_used_this_turn = False
                         gate_state.high_value_prompted = False
                         gate_state.preview_created_this_turn = True
                         high_value_prompted_this_turn = False
@@ -695,6 +738,7 @@ async def run_genie_turn(
                     reply = extracted
                     break
 
+    reply = strip_external_markdown_images(reply)
     if not reply:
         reply = (
             "I processed your request steps, but need one more detail to finish. "

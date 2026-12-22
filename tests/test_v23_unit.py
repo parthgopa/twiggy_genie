@@ -237,10 +237,11 @@ def test_preference_memory_summarizer():
         },
     ]
     summary = g_memory.summarize_preference_memory(orders)
-    assert "Mysore Masala Dosa" in summary
-    assert "Chaat Hub 1" in summary
-    assert "Ignored Place" not in summary
-    assert "Cancelled Dish" not in summary
+    aggregate_line = summary.splitlines()[0]
+    assert "Mysore Masala Dosa" in aggregate_line
+    assert "Chaat Hub 1" in aggregate_line
+    assert "Ignored Place" not in aggregate_line
+    assert "Cancelled Dish" not in aggregate_line
 
 
 def test_ws_bridge_order_event_card_formatting():
@@ -333,10 +334,14 @@ async def test_graph_code_gate_blocks_malicious_same_turn_place_order(monkeypatc
             raise AssertionError(f"MCP tool '{tool_name}' should NEVER have been called!")
 
     async def _fake_profile(_user):
-        return {"city": "Bengaluru", "diet": "veg", "allergens": [], "address": "MG Road"}, "No past orders yet."
+        return {"city": "Bengaluru", "diet": "veg", "allergens": [], "address": "MG Road"}, "No past orders yet.", [], []
+
+    async def _fake_meal(_user):
+        return ""
 
     monkeypatch.setattr(g_graph, "GenieMcpClient", _FakeMcpClient)
     monkeypatch.setattr(g_graph, "fetch_user_profile_and_memory", _fake_profile)
+    monkeypatch.setattr(g_graph, "fetch_live_meal_context", _fake_meal)
 
     user = g_auth.AuthUser(
         token="tok",

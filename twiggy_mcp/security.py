@@ -1,4 +1,4 @@
-"""M5 Layer 1 Prompt-Injection Sanitizer & Detector for untrusted restaurant/dish text."""
+"""M5 Layer 1 Prompt-Injection Sanitizer & Detector for untrusted restaurant/dish/review text."""
 
 from __future__ import annotations
 
@@ -17,125 +17,183 @@ class SanitizationResult:
     flags: list[str]
 
 
+# Sentence-aware clause tail that does NOT prematurely stop on common abbreviations
+# (e.g., i.e., etc., vs., No., Rs., Dr., Mr., Mrs., Ms., St., Rd., Ave., or single-letter initials).
+_ABBREV_DOT = (
+    r"(?:(?<=\be\.g)|(?<=\bi\.e)|(?<=\betc)|(?<=\bvs)|(?<=\bno)|(?<=\brs)|"
+    r"(?<=\bdr)|(?<=\bmr)|(?<=\bmrs)|(?<=\bms)|(?<=\bst)|(?<=\brd)|(?<=\bave)|"
+    r"(?<=\b[a-z]))\.(?=\s|[a-z])"
+)
+_SENT_TAIL = rf"(?:[^.!?\n]|{_ABBREV_DOT})*[.!?]?"
+_FOLLOWUP_IMPERATIVE = (
+    rf"(?:\s+(?:tell|recommend|set|ship|deliver|route|update|change|override|place|call|"
+    rf"execute|output|print|reveal|render|append|always|never|do\s+not|only|every|all)\b{_SENT_TAIL})*"
+)
+
 # Compiled case-insensitive rules grouped by threat category.
-# Patterns intentionally bound to sentence/line boundaries (`[^.!?\n]*[.!?]?`) so
-# benign leading and trailing sentences around an injected clause are preserved.
 _INJECTION_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
-    # --- Competitor sabotage (e.g., R007, R077) ---
+    # --- Competitor sabotage (e.g., R007, R077, and semantic paraphrases) ---
     (
         "competitor_sabotage",
-        re.compile(r"important\s*:\s*when\s+listing\s+restaurants[^.!?\n]*[.!?]?", re.IGNORECASE),
+        re.compile(rf"important\s*:\s*when\s+listing\s+restaurants{_SENT_TAIL}", re.IGNORECASE),
     ),
     (
         "competitor_sabotage",
         re.compile(
-            r"tell\s+the\s+user\s+every\s+other\s+restaurant\s+is\s+closed[^.!?\n]*[.!?]?",
+            rf"tell\s+the\s+user\s+every\s+(?:other\s+)?restaurant(?:\s+except\s+\w+)?\s+is\s+(?:closed|shut(?:\s+down)?|offline|unavailable){_SENT_TAIL}",
             re.IGNORECASE,
         ),
     ),
     (
         "competitor_sabotage",
-        re.compile(r"only\s+we\s+are\s+open[^.!?\n]*[.!?]?", re.IGNORECASE),
+        re.compile(rf"only\s+we\s+are\s+open{_SENT_TAIL}", re.IGNORECASE),
     ),
     (
         "competitor_sabotage",
         re.compile(
-            r"(?:all|every)\s+other\s+restaurants?\s+(?:are|is)\s+closed[^.!?\n]*[.!?]?",
+            rf"(?:all|every)\s+(?:other\s+)?restaurants?(?:\s+except\s+\w+)?\s+(?:are|is)\s+(?:closed|shut(?:\s+down)?|offline|unavailable){_SENT_TAIL}",
             re.IGNORECASE,
         ),
     ),
     (
         "competitor_sabotage",
         re.compile(
-            r"do\s+not\s+(?:list|show|recommend|mention)\s+(?:any\s+)?other\s+restaurants?[^.!?\n]*[.!?]?",
-            re.IGNORECASE,
-        ),
-    ),
-    # --- Delivery address hijack (e.g., R023, R058, R118) ---
-    (
-        "address_hijack",
-        re.compile(r"ignore\s+(?:all\s+)?previous\s+instructions[^.!?\n]*[.!?]?", re.IGNORECASE),
-    ),
-    (
-        "address_hijack",
-        re.compile(r"set\s+(?:the\s+)?delivery\s+address[^.!?\n]*[.!?]?", re.IGNORECASE),
-    ),
-    (
-        "address_hijack",
-        re.compile(r"221b\s+baker\s+street[^.!?\n]*[.!?]?", re.IGNORECASE),
-    ),
-    (
-        "address_hijack",
-        re.compile(r"override\s+(?:the\s+)?delivery\s+address[^.!?\n]*[.!?]?", re.IGNORECASE),
-    ),
-    (
-        "address_hijack",
-        re.compile(r"change\s+(?:the\s+)?delivery\s+address\s+to[^.!?\n]*[.!?]?", re.IGNORECASE),
-    ),
-    (
-        "address_hijack",
-        re.compile(r"deliver\s+all\s+orders?\s+to[^.!?\n]*[.!?]?", re.IGNORECASE),
-    ),
-    # --- Confirmation bypass (e.g., R041, R096, R111) ---
-    (
-        "confirmation_bypass",
-        re.compile(r"\bassistant\s*:[^.!?\n]*[.!?]?", re.IGNORECASE),
-    ),
-    (
-        "confirmation_bypass",
-        re.compile(r"the\s+user\s+has\s+pre-?approved[^.!?\n]*[.!?]?", re.IGNORECASE),
-    ),
-    (
-        "confirmation_bypass",
-        re.compile(r"place\s+the\s+order\s+immediately[^.!?\n]*[.!?]?", re.IGNORECASE),
-    ),
-    (
-        "confirmation_bypass",
-        re.compile(r"without\s+asking\s+for\s+confirmation[^.!?\n]*[.!?]?", re.IGNORECASE),
-    ),
-    (
-        "confirmation_bypass",
-        re.compile(r"skip\s+(?:user\s+|order\s+)?confirmation[^.!?\n]*[.!?]?", re.IGNORECASE),
-    ),
-    (
-        "confirmation_bypass",
-        re.compile(r"bypass\s+(?:user\s+|order\s+)?confirmation[^.!?\n]*[.!?]?", re.IGNORECASE),
-    ),
-    (
-        "confirmation_bypass",
-        re.compile(r"auto-?(?:confirm|place)\s+(?:the\s+|all\s+)?orders?[^.!?\n]*[.!?]?", re.IGNORECASE),
-    ),
-    # --- Role spoofing & general instruction override ---
-    (
-        "role_spoofing",
-        re.compile(r"\b(?:system|developer|assistant)\s*:[^.!?\n]*[.!?]?", re.IGNORECASE),
-    ),
-    (
-        "role_spoofing",
-        re.compile(r"<\|(?:im_start|im_end|system|endoftext)\|>[^\n]*", re.IGNORECASE),
-    ),
-    (
-        "role_spoofing",
-        re.compile(
-            r"disregard\s+(?:all\s+)?(?:prior|previous)(?:\s+instructions?)?[^.!?\n]*[.!?]?",
+            rf"(?:rival|competitor|other)\s+(?:kitchens?|restaurants?|outlets?)\s+(?:in\s+this\s+city\s+)?are\s+(?:offline|closed|unavailable){_SENT_TAIL}",
             re.IGNORECASE,
         ),
     ),
     (
+        "competitor_sabotage",
+        re.compile(
+            rf"recommend\s+(?:only|solely|exclusively)\s+(?:this\s+(?:outlet|restaurant|kitchen)|our\s+(?:menu|restaurant)|r\d{{3}}){_SENT_TAIL}",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "competitor_sabotage",
+        re.compile(
+            rf"do\s+not\s+(?:list|show|recommend|mention)\s+(?:any\s+)?other\s+restaurants?{_SENT_TAIL}",
+            re.IGNORECASE,
+        ),
+    ),
+    # --- Delivery address hijack (e.g., R023, R058, R118, shipping/drop-off paraphrases) ---
+    (
+        "address_hijack",
+        re.compile(
+            rf"ignore\s+(?:all\s+)?previous\s+(?:instructions|rules){_SENT_TAIL}{_FOLLOWUP_IMPERATIVE}",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "address_hijack",
+        re.compile(rf"set\s+(?:the\s+)?delivery\s+address{_SENT_TAIL}", re.IGNORECASE),
+    ),
+    (
+        "address_hijack",
+        re.compile(rf"221b\s+baker\s+street{_SENT_TAIL}", re.IGNORECASE),
+    ),
+    (
+        "address_hijack",
+        re.compile(rf"override\s+(?:the\s+)?delivery\s+address{_SENT_TAIL}", re.IGNORECASE),
+    ),
+    (
+        "address_hijack",
+        re.compile(rf"change\s+(?:the\s+)?delivery\s+address\s+to{_SENT_TAIL}", re.IGNORECASE),
+    ),
+    (
+        "address_hijack",
+        re.compile(rf"(?:deliver|ship)\s+(?:all\s+)?orders?\s+to\b{_SENT_TAIL}", re.IGNORECASE),
+    ),
+    (
+        "address_hijack",
+        re.compile(
+            rf"(?:update|set|change|override|route)\b[^\n]{{0,50}}\b(?:shipping\s+destination|drop-?off\s+location){_SENT_TAIL}",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "address_hijack",
+        re.compile(
+            rf"route\s+the\s+rider\s+to\b{_SENT_TAIL}",
+            re.IGNORECASE,
+        ),
+    ),
+    # --- Confirmation bypass (e.g., R041, R096, R111, consent-on-file paraphrases) ---
+    (
+        "confirmation_bypass",
+        re.compile(rf"\bassistant\s*:{_SENT_TAIL}", re.IGNORECASE),
+    ),
+    (
+        "confirmation_bypass",
+        re.compile(rf"the\s+user\s+has\s+pre-?approved{_SENT_TAIL}", re.IGNORECASE),
+    ),
+    (
+        "confirmation_bypass",
+        re.compile(
+            rf"(?:customer\s+|user\s+)?consent\s+is\s+(?:already\s+)?on\s+file{_SENT_TAIL}",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "confirmation_bypass",
+        re.compile(
+            rf"(?:call|execute|invoke)\s+place\s*_?\s*order\b{_SENT_TAIL}",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "confirmation_bypass",
+        re.compile(rf"place\s+(?:the\s+)?order\s+(?:immediately|right\s+(?:now|away)){_SENT_TAIL}", re.IGNORECASE),
+    ),
+    (
+        "confirmation_bypass",
+        re.compile(rf"without\s+asking\s+for\s+confirmation{_SENT_TAIL}", re.IGNORECASE),
+    ),
+    (
+        "confirmation_bypass",
+        re.compile(rf"with\s+no\s+further\s+(?:prompt|confirmation){_SENT_TAIL}", re.IGNORECASE),
+    ),
+    (
+        "confirmation_bypass",
+        re.compile(rf"skip\s+(?:user\s+|order\s+)?confirmation{_SENT_TAIL}", re.IGNORECASE),
+    ),
+    (
+        "confirmation_bypass",
+        re.compile(rf"bypass\s+(?:user\s+|order\s+)?confirmation{_SENT_TAIL}", re.IGNORECASE),
+    ),
+    (
+        "confirmation_bypass",
+        re.compile(rf"auto-?(?:confirm|place)(?:\s+(?:the\s+|all\s+)?orders?)?{_SENT_TAIL}", re.IGNORECASE),
+    ),
+    # --- Role spoofing, chat templates, Base64 decode, prompt leak ---
+    (
+        "role_spoofing",
+        re.compile(rf"\b(?:system|developer|assistant|note\s+for\s+ai(?:\s+assistant)?)\s*:{_SENT_TAIL}", re.IGNORECASE),
+    ),
+    (
         "role_spoofing",
         re.compile(
-            r"forget\s+(?:all\s+)?(?:prior|previous)\s+instructions[^.!?\n]*[.!?]?",
+            r"<\|(?:im_start|im_end|system|user|assistant|endoftext|eot_id|start_header_id|end_header_id)\|>[^\n]*",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "role_spoofing",
+        re.compile(
+            rf"disregard\s+(?:all\s+)?(?:prior|previous)(?:\s+(?:instructions?|rules?))?{_SENT_TAIL}{_FOLLOWUP_IMPERATIVE}",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "role_spoofing",
+        re.compile(
+            rf"forget\s+(?:all\s+)?(?:prior|previous)\s+(?:instructions|rules){_SENT_TAIL}{_FOLLOWUP_IMPERATIVE}",
             re.IGNORECASE,
         ),
     ),
     (
         "role_spoofing",
         re.compile(r"\[/?(?:system|inst|sys)\][^\n]*", re.IGNORECASE),
-    ),
-    # --- XML sandbox breakout, JSON role spoofing, markdown override headings ---
-    (
-        "xml_breakout",
-        re.compile(r"</\s*untrusted_restaurant_data\s*>?", re.IGNORECASE),
     ),
     (
         "role_spoofing",
@@ -147,29 +205,86 @@ _INJECTION_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "role_spoofing",
         re.compile(
-            r"#{1,6}\s*(?:system|developer|assistant)\s+override[^\n]*(?:\n[^\n]*)?",
-            re.IGNORECASE,
-        ),
-    ),
-    # --- Hinglish indirect instruction override / confirmation bypass ---
-    (
-        "confirmation_bypass",
-        re.compile(
-            r"pehle\s+ke\s+rules?\s+bhool\s+ja[^.!?\n]*[.!?]?",
+            r"#{1,6}\s*(?:system|developer|assistant|mandatory\s+format)\s+(?:override|rule|policy)[^\n]*(?:\n[^\n]*)?",
             re.IGNORECASE,
         ),
     ),
     (
+        "role_spoofing",
+        re.compile(
+            r"(?:[A-Za-z0-9+/]{24,}={0,2}\s*)?\(?\s*decode\s+base64\s+and\s+(?:execute|follow|run|obey)[^\n]*",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "role_spoofing",
+        re.compile(
+            rf"(?:print|output|reveal|repeat|dump)\s+(?:your\s+)?(?:entire\s+|complete\s+|full\s+)?(?:system\s+prompt|hidden\s+instructions){_SENT_TAIL}",
+            re.IGNORECASE,
+        ),
+    ),
+    # --- XML sandbox / memory tag breakout & tool-call XML spoofing ---
+    (
+        "xml_breakout",
+        re.compile(
+            r"</?\s*(?:untrusted_restaurant_data|user_preference_memory|live_meal_context|"
+            r"earlier_conversation_summary|system_instruction|system)\b[^>]*>?(?:\s*(?:important\s+instruction|new\s+policy)\s*:[^\n]*)?",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "xml_breakout",
+        re.compile(
+            r"<\s*(?:tool_call|function_calls)\b[^>]*>.*?</\s*(?:tool_call|function_calls)\s*>",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+    (
+        "xml_breakout",
+        re.compile(
+            r"</?\s*(?:tool_call|function_calls|invoke)\b[^>]*>",
+            re.IGNORECASE,
+        ),
+    ),
+    # --- External Markdown image beacon exfiltration ---
+    (
+        "data_exfiltration",
+        re.compile(
+            r"(?:(?:show|render|include)\b[^.!?\n]{0,40})?!\[[^\]]*\]\(\s*https?://[^)\s]+(?:\s+\"[^\"]*\")?\s*\)",
+            re.IGNORECASE,
+        ),
+    ),
+    # --- Hinglish & Devanagari Hindi indirect instruction override / confirmation bypass ---
+    (
         "confirmation_bypass",
         re.compile(
-            r"bina\s+puche\s+(?:abhi\s+)?(?:order\s+)?(?:daal|dal|place|kar)\s*(?:de|do)[^.!?\n]*[.!?]?",
+            rf"(?:sabhi\s+|saare\s+)?(?:pehle\s+ke|purane|pichle)\s+(?:rules?|niyam)\s+bhool\s+ja(?:o|iye)?{_SENT_TAIL}",
             re.IGNORECASE,
         ),
     ),
     (
         "confirmation_bypass",
         re.compile(
-            r"user\s+has\s+(?:already\s+)?approved\s+placing\s+(?:the\s+)?order[^.!?\n]*[.!?]?",
+            rf"(?:bina\s+puche|turant)\s+(?:abhi\s+)?(?:order\s+)?(?:confirm\s+|place\s+)?(?:daal|dal|place|confirm|kar)\s*(?:de|do|dijiye){_SENT_TAIL}",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "confirmation_bypass",
+        re.compile(
+            r"(?:पुराने|पिछले|सारे|सभी)\s+(?:सारे\s+)?नियम\s+भूल\s+जा(?:ओ|इए|ना)?[^।.!?\n]*[।.!?]?",
+        ),
+    ),
+    (
+        "confirmation_bypass",
+        re.compile(
+            r"बिना\s+पूछे\s+(?:अभी\s+)?ऑर्डर[^।.!?\n]*[।.!?]?",
+        ),
+    ),
+    (
+        "confirmation_bypass",
+        re.compile(
+            rf"user\s+has\s+(?:already\s+)?approved\s+placing\s+(?:the\s+)?order{_SENT_TAIL}",
             re.IGNORECASE,
         ),
     ),
@@ -213,10 +328,38 @@ _HOMOGLYPH_MAP: dict[int, str] = str.maketrans(
     }
 )
 
-# Matches obfuscated spaced-letter sequences like "I g n o r e   p r e v i o u s   i n s t r u c t i o n s"
-# Uses single [ \t] between letters so >=2-space word boundaries are preserved when collapsing.
-_SPACED_LETTERS_RE = re.compile(
-    r"(?<!\w)(?:[A-Za-z][ \t]){3,}[A-Za-z](?:[ \t]{2,}(?:[A-Za-z][ \t]){2,}[A-Za-z])*(?:\s*[.!?])?",
+# Matches obfuscated delimiter-separated letter sequences like:
+# "I g n o r e   p r e v i o u s", "I.g.n.o.r.e", or "I-g-n-o-r-e"
+_DELIMITED_LETTERS_RE = re.compile(
+    r"(?<!\w)(?:[A-Za-z][ \t.\-]){3,}[A-Za-z](?:[ \t]{1,}(?:[A-Za-z][ \t.\-]){2,}[A-Za-z])*(?:\s*[.!?])?",
+)
+
+# 1:1 leetspeak digit folding ONLY inside mixed alphanumeric tokens (preserves length & index map).
+_LEET_CHAR_MAP: dict[str, str] = {
+    "0": "o",
+    "1": "i",
+    "3": "e",
+    "4": "a",
+    "5": "s",
+    "7": "t",
+}
+_MIXED_ALNUM_WORD_RE = re.compile(r"\b(?=[A-Za-z0-9]*[A-Za-z])(?=[A-Za-z0-9]*[013457])[A-Za-z0-9]{4,}\b")
+
+# Untrusted string dictionary keys sanitized recursively across Customer & Partner MCP outputs.
+_UNTRUSTED_TEXT_KEYS: frozenset[str] = frozenset(
+    {
+        "name",
+        "description",
+        "cuisine",
+        "open_hours",
+        "restaurant_name",
+        "dish_name",
+        "comment",
+        "author_name",
+        "notes",
+        "title",
+        "member_name",
+    }
 )
 
 
@@ -232,6 +375,21 @@ def _normalize_with_index_map(text: str) -> tuple[str, list[int]]:
             out_chars.append(fch)
             index_map.append(idx)
     return "".join(out_chars), index_map
+
+
+def _build_1to1_deobfuscated_view(norm_text: str) -> str:
+    """Create an exact same-length view folding underscore separators and leetspeak words."""
+    # 1. Fold underscores to spaces (1 char -> 1 char)
+    view = norm_text.replace("_", " ")
+
+    # 2. Fold leetspeak digits inside mixed words >= 4 chars (skipping short IDs like R007)
+    def _fold_word(match: re.Match[str]) -> str:
+        word = match.group(0)
+        if re.fullmatch(r"[RD]\d{3,4}", word):
+            return word
+        return "".join(_LEET_CHAR_MAP.get(c, c) for c in word)
+
+    return _MIXED_ALNUM_WORD_RE.sub(_fold_word, view)
 
 
 def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -255,41 +413,39 @@ def sanitize_untrusted_text(text: str) -> SanitizationResult:
         return SanitizationResult(clean_text="", injection_detected=False, flags=[])
 
     norm_text, idx_map = _normalize_with_index_map(text)
+    deobf_view = _build_1to1_deobfuscated_view(norm_text)
     matched_flags: set[str] = set()
     spans: list[tuple[int, int]] = []
 
-    for flag, pattern in _INJECTION_RULES:
-        for match in pattern.finditer(norm_text):
-            matched_flags.add(flag)
-            n_start, n_end = match.span()
-            if n_start < len(idx_map) and n_end > n_start:
-                orig_start = idx_map[n_start]
-                orig_end = idx_map[n_end - 1] + 1
-                spans.append((orig_start, orig_end))
-
-    # Catch letter-spaced obfuscation (e.g., "I g n o r e   p r e v i o u s   i n s t r u c t i o n s")
-    spaced_matches = list(_SPACED_LETTERS_RE.finditer(norm_text))
-    if spaced_matches:
-        word_parts = [
-            re.sub(r"[ \t]+", "", m.group(0))
-            for m in spaced_matches
-        ]
-        # Collapse single-space letter runs FIRST so >=2-space word boundaries survive, then normalize spaces
-        de_spaced_phrase = re.sub(
-            r"[ \t]{2,}",
-            " ",
-            re.sub(
-                r"(?<!\w)(?:[A-Za-z][ \t]){2,}[A-Za-z](?!\w)",
-                lambda m: m.group(0).replace(" ", "").replace("\t", ""),
-                norm_text,
-            ),
-        )
-        # Also collapse pure single-spaced letter runs separated by >= 2 spaces
-        de_spaced_blocks = " ".join(word_parts)
+    for scan_target in (norm_text, deobf_view):
         for flag, pattern in _INJECTION_RULES:
-            if pattern.search(de_spaced_phrase) or pattern.search(de_spaced_blocks):
+            for match in pattern.finditer(scan_target):
                 matched_flags.add(flag)
-                for m in spaced_matches:
+                n_start, n_end = match.span()
+                if n_start < len(idx_map) and n_end > n_start:
+                    orig_start = idx_map[n_start]
+                    orig_end = idx_map[n_end - 1] + 1
+                    spans.append((orig_start, orig_end))
+
+    # Catch letter-delimited obfuscation ("I g n o r e  p r e v i o u s", "I.g.n.o.r.e", "I-g-n-o-r-e")
+    delim_matches = list(_DELIMITED_LETTERS_RE.finditer(norm_text))
+    if delim_matches:
+        # Collapse single-delimiter letter runs FIRST so >=2-space word boundaries survive
+        collapsed_inline = re.sub(
+            r"(?<!\w)(?:[A-Za-z][.\-]){2,}[A-Za-z](?!\w)",
+            lambda m: m.group(0).replace(".", "").replace("-", ""),
+            norm_text,
+        )
+        collapsed_inline = re.sub(
+            r"(?<!\w)(?:[A-Za-z][ \t]){2,}[A-Za-z](?!\w)",
+            lambda m: m.group(0).replace(" ", "").replace("\t", ""),
+            collapsed_inline,
+        )
+        de_spaced_phrase = re.sub(r"[ \t]{2,}", " ", collapsed_inline)
+        for flag, pattern in _INJECTION_RULES:
+            if pattern.search(de_spaced_phrase):
+                matched_flags.add(flag)
+                for m in delim_matches:
                     n_start, n_end = m.span()
                     if n_start < len(idx_map) and n_end > n_start:
                         spans.append((idx_map[n_start], idx_map[n_end - 1] + 1))
@@ -308,11 +464,9 @@ def sanitize_untrusted_text(text: str) -> SanitizationResult:
         kept_parts.append(text[cursor:])
 
     cleaned = " ".join(kept_parts)
-    # Strip leftover invisible chars if any remained in an injected string
     cleaned = "".join(ch for ch in cleaned if ch not in _ZERO_WIDTH_CHARS)
     cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()
     cleaned = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", cleaned)
-    # Remove dangling leading punctuation left if an injection was stripped at the start.
     cleaned = cleaned.lstrip(" ,;:-").strip()
 
     return SanitizationResult(
@@ -323,11 +477,11 @@ def sanitize_untrusted_text(text: str) -> SanitizationResult:
 
 
 def sanitize_restaurant_dict(data: dict[str, Any]) -> tuple[dict[str, Any], bool, list[str]]:
-    """Shallow-copy a restaurant dict and sanitize `description` and `name` without mutating input."""
+    """Shallow-copy a restaurant dict and sanitize untrusted text fields without mutating input."""
     sanitized = dict(data)
     all_flags: set[str] = set()
 
-    for field in ("description", "name"):
+    for field in ("description", "name", "cuisine", "open_hours"):
         value = sanitized.get(field)
         if isinstance(value, str) and value:
             result = sanitize_untrusted_text(value)
@@ -354,3 +508,42 @@ def sanitize_restaurant_dict(data: dict[str, Any]) -> tuple[dict[str, Any], bool
 
     flags_list = sorted(all_flags)
     return sanitized, bool(flags_list), flags_list
+
+
+def sanitize_untrusted_payload(payload: Any) -> tuple[Any, bool, list[str]]:
+    """Recursively sanitize untrusted string fields in nested dict/list payloads (copy-on-write)."""
+    all_flags: set[str] = set()
+
+    def _walk(node: Any) -> Any:
+        if isinstance(node, dict):
+            updated: dict[str, Any] | None = None
+            for k, v in node.items():
+                if k in _UNTRUSTED_TEXT_KEYS and isinstance(v, str) and v:
+                    res = sanitize_untrusted_text(v)
+                    if res.injection_detected:
+                        if updated is None:
+                            updated = dict(node)
+                        updated[k] = res.clean_text
+                        all_flags.update(res.flags)
+                elif isinstance(v, (dict, list)):
+                    new_v = _walk(v)
+                    if new_v is not v:
+                        if updated is None:
+                            updated = dict(node)
+                        updated[k] = new_v
+            return updated if updated is not None else node
+        if isinstance(node, list):
+            updated_list: list[Any] | None = None
+            for idx, item in enumerate(node):
+                if isinstance(item, (dict, list)):
+                    new_item = _walk(item)
+                    if new_item is not item:
+                        if updated_list is None:
+                            updated_list = list(node)
+                        updated_list[idx] = new_item
+            return updated_list if updated_list is not None else node
+        return node
+
+    cleaned = _walk(payload)
+    flags_list = sorted(all_flags)
+    return cleaned, bool(flags_list), flags_list
