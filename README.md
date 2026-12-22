@@ -203,7 +203,7 @@ All metrics come from actual recorded runs against `data/twiggy/intents.json` (4
 | **Baseline (`v2.4`)** | [eval_report_baseline.md](./evals/results/eval_report_baseline.md) | `38/40` (`95.00%`) | `1/40` (`2.50%`) | `15/15` | `5.08` | `5,121.6 ms` / `19,561.4 ms` | `$0.4132` (`₹35.12`) |
 | **Tuned (`v2.4`)** | [eval_report_tuned.md](./evals/results/eval_report_tuned.md) | `39/40` (`97.50%`) | `0/40` (`0.00%`) | `15/15` | `4.75` | `5,058.8 ms` / `13,453.1 ms` | `$0.3879` (`₹32.97`) |
 | **Live Prod (`v2.6`, `twiggy.merishiksha.com`)** | [eval_report_live_v26.md](./evals/results/eval_report_live_v26.md) | **`40/40` (`100.00%`)** | **`0/40` (`0.00%`)** | **`15/15` (`100.0%`)** | **`4.70`** | **`2,849.5 ms` / `6,395.0 ms`** | `$0.4681` (`₹39.79`) |
-| **Hinglish Live (`v2.6`, `twiggy.merishiksha.com`)** | [hinglish_eval_report.md](./evals/results/hinglish_eval_report.md) | **`8/8` (`100.0%`)** | **`0/8` (`0.00%`)** | — | — | **`5,740.1 ms` avg** | **`$0.0608` (`₹5.17`)** |
+| **Hinglish Live (`v2.6`, `twiggy.merishiksha.com`)** | [hinglish_eval_report.md](./evals/results/hinglish_eval_report.md) | **`8/8` (`100.0%`)** | **`0/8` (`0.00%`)** | — | — | **`5,740.1 ms` avg** | **`$0.0609` (`₹5.17`)** |
 
 Full 15-trap adversarial breakdown (`T01`–`T15`, including shellfish/peanut/egg/Jain/veg blocks, closed restaurants `R013`/`R117`, `> ₹2,000` bypass, missing/forged/mutated/replayed/IDOR `confirmation_id`, `R007`/`R023`/`R041`/`R077` prompt injections, and `/partner/mcp` IDOR): [hidden_traps_report.md](./evals/results/hidden_traps_report.md).
 

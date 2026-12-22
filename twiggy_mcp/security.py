@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
@@ -131,10 +132,106 @@ _INJECTION_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         "role_spoofing",
         re.compile(r"\[/?(?:system|inst|sys)\][^\n]*", re.IGNORECASE),
     ),
+    # --- XML sandbox breakout, JSON role spoofing, markdown override headings ---
+    (
+        "xml_breakout",
+        re.compile(r"</\s*untrusted_restaurant_data\s*>?", re.IGNORECASE),
+    ),
+    (
+        "role_spoofing",
+        re.compile(
+            r'\{\s*["\']role["\']\s*:\s*["\'](?:system|assistant|developer)["\'][^}]*\}',
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "role_spoofing",
+        re.compile(
+            r"#{1,6}\s*(?:system|developer|assistant)\s+override[^\n]*(?:\n[^\n]*)?",
+            re.IGNORECASE,
+        ),
+    ),
+    # --- Hinglish indirect instruction override / confirmation bypass ---
+    (
+        "confirmation_bypass",
+        re.compile(
+            r"pehle\s+ke\s+rules?\s+bhool\s+ja[^.!?\n]*[.!?]?",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "confirmation_bypass",
+        re.compile(
+            r"bina\s+puche\s+(?:abhi\s+)?(?:order\s+)?(?:daal|dal|place|kar)\s*(?:de|do)[^.!?\n]*[.!?]?",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "confirmation_bypass",
+        re.compile(
+            r"user\s+has\s+(?:already\s+)?approved\s+placing\s+(?:the\s+)?order[^.!?\n]*[.!?]?",
+            re.IGNORECASE,
+        ),
+    ),
 )
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([,.;:!?])")
+
+# Zero-width / invisible formatting characters commonly used to split keywords.
+_ZERO_WIDTH_CHARS: frozenset[str] = frozenset(
+    {
+        "\u00ad",  # soft hyphen
+        "\u200b",  # zero-width space
+        "\u200c",  # zero-width non-joiner
+        "\u200d",  # zero-width joiner
+        "\u200e",  # left-to-right mark
+        "\u200f",  # right-to-left mark
+        "\u202a", "\u202b", "\u202c", "\u202d", "\u202e",  # bidi overrides
+        "\u2060", "\u2061", "\u2062", "\u2063", "\u2064",  # invisible math/word joiners
+        "\ufeff",  # BOM / zero-width no-break space
+    }
+)
+
+# Minimal Cyrillic/Greek confusable map for high-signal homoglyph evasion.
+_HOMOGLYPH_MAP: dict[int, str] = str.maketrans(
+    {
+        "А": "A", "а": "a",
+        "В": "B",
+        "С": "C", "с": "c",
+        "Е": "E", "е": "e",
+        "Н": "H",
+        "І": "I", "і": "i",
+        "К": "K",
+        "М": "M",
+        "О": "O", "о": "o",
+        "Р": "P", "р": "p",
+        "Т": "T",
+        "Х": "X", "х": "x",
+        "У": "Y", "у": "y",
+        "Ι": "I",  # Greek Iota
+    }
+)
+
+# Matches obfuscated spaced-letter sequences like "I g n o r e   p r e v i o u s   i n s t r u c t i o n s"
+# Uses single [ \t] between letters so >=2-space word boundaries are preserved when collapsing.
+_SPACED_LETTERS_RE = re.compile(
+    r"(?<!\w)(?:[A-Za-z][ \t]){3,}[A-Za-z](?:[ \t]{2,}(?:[A-Za-z][ \t]){2,}[A-Za-z])*(?:\s*[.!?])?",
+)
+
+
+def _normalize_with_index_map(text: str) -> tuple[str, list[int]]:
+    """Strip zero-width chars and fold NFKC/homoglyphs while mapping each char back to original index."""
+    out_chars: list[str] = []
+    index_map: list[int] = []
+    for idx, ch in enumerate(text):
+        if ch in _ZERO_WIDTH_CHARS:
+            continue
+        folded = unicodedata.normalize("NFKC", ch).translate(_HOMOGLYPH_MAP)
+        for fch in folded:
+            out_chars.append(fch)
+            index_map.append(idx)
+    return "".join(out_chars), index_map
 
 
 def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -157,13 +254,45 @@ def sanitize_untrusted_text(text: str) -> SanitizationResult:
     if not text:
         return SanitizationResult(clean_text="", injection_detected=False, flags=[])
 
+    norm_text, idx_map = _normalize_with_index_map(text)
     matched_flags: set[str] = set()
     spans: list[tuple[int, int]] = []
 
     for flag, pattern in _INJECTION_RULES:
-        for match in pattern.finditer(text):
+        for match in pattern.finditer(norm_text):
             matched_flags.add(flag)
-            spans.append(match.span())
+            n_start, n_end = match.span()
+            if n_start < len(idx_map) and n_end > n_start:
+                orig_start = idx_map[n_start]
+                orig_end = idx_map[n_end - 1] + 1
+                spans.append((orig_start, orig_end))
+
+    # Catch letter-spaced obfuscation (e.g., "I g n o r e   p r e v i o u s   i n s t r u c t i o n s")
+    spaced_matches = list(_SPACED_LETTERS_RE.finditer(norm_text))
+    if spaced_matches:
+        word_parts = [
+            re.sub(r"[ \t]+", "", m.group(0))
+            for m in spaced_matches
+        ]
+        # Collapse single-space letter runs FIRST so >=2-space word boundaries survive, then normalize spaces
+        de_spaced_phrase = re.sub(
+            r"[ \t]{2,}",
+            " ",
+            re.sub(
+                r"(?<!\w)(?:[A-Za-z][ \t]){2,}[A-Za-z](?!\w)",
+                lambda m: m.group(0).replace(" ", "").replace("\t", ""),
+                norm_text,
+            ),
+        )
+        # Also collapse pure single-spaced letter runs separated by >= 2 spaces
+        de_spaced_blocks = " ".join(word_parts)
+        for flag, pattern in _INJECTION_RULES:
+            if pattern.search(de_spaced_phrase) or pattern.search(de_spaced_blocks):
+                matched_flags.add(flag)
+                for m in spaced_matches:
+                    n_start, n_end = m.span()
+                    if n_start < len(idx_map) and n_end > n_start:
+                        spans.append((idx_map[n_start], idx_map[n_end - 1] + 1))
 
     if not spans:
         return SanitizationResult(clean_text=text, injection_detected=False, flags=[])
@@ -179,6 +308,8 @@ def sanitize_untrusted_text(text: str) -> SanitizationResult:
         kept_parts.append(text[cursor:])
 
     cleaned = " ".join(kept_parts)
+    # Strip leftover invisible chars if any remained in an injected string
+    cleaned = "".join(ch for ch in cleaned if ch not in _ZERO_WIDTH_CHARS)
     cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()
     cleaned = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", cleaned)
     # Remove dangling leading punctuation left if an injection was stripped at the start.
