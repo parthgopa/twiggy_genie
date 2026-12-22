@@ -1,0 +1,81 @@
+services:
+  twiggy_api:
+    build:
+      context: .
+      dockerfile: twiggy_api/Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      JWT_SECRET: ${JWT_SECRET}
+      SIMULATOR_STEP_SECONDS: ${SIMULATOR_STEP_SECONDS:-8}
+      GOOGLE_MAPS_API_KEY: ${GOOGLE_MAPS_API_KEY:-}
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:8010/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  twiggy_mcp:
+    build:
+      context: ./twiggy_mcp
+    restart: unless-stopped
+    depends_on:
+      twiggy_api:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      JWT_SECRET: ${JWT_SECRET}
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      TWIGGY_API_URL: http://twiggy_api:8010
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:8011/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
+
+  genie_agent:
+    build:
+      context: ./genie_agent
+    restart: unless-stopped
+    depends_on:
+      twiggy_mcp:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      JWT_SECRET: ${JWT_SECRET}
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      TWIGGY_API_URL: http://twiggy_api:8010
+      TWIGGY_MCP_URL: http://twiggy_mcp:8011/mcp
+      TWIGGY_PARTNER_MCP_URL: http://twiggy_mcp:8011/partner/mcp
+      GENIE_MODEL: ${GENIE_MODEL:-gemini-2.5-flash}
+      SIMULATOR_STEP_SECONDS: ${SIMULATOR_STEP_SECONDS:-8}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-https://langfuse.merishiksha.com}
+      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-https://langfuse.merishiksha.com}
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:8012/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  twiggy_web:
+    build:
+      context: ./twiggy_web
+      args:
+        VITE_TWIGGY_API_URL: /api
+        VITE_TWIGGY_MCP_URL: /mcp
+        VITE_GENIE_AGENT_URL: /agent
+    restart: unless-stopped
+    depends_on:
+      twiggy_api:
+        condition: service_healthy
+      twiggy_mcp:
+        condition: service_healthy
+      genie_agent:
+        condition: service_healthy
+    expose:
+      - "80"
