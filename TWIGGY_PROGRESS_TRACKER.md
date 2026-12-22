@@ -102,7 +102,7 @@
 | 2026-12-21 | `v2.4` (baseline) | 40 / 40 | `38 / 40` (`95.00%`) | `1 / 40` (`2.50%`) | `15 / 15` | `5.08` | `5,122 / 19,561` | `\$0.4132` (`₹35.12`) | Baseline run: Intent #01 exceeded ₹300 after delivery+tax; Intent #34 hit max steps on infeasible Hyderabad dessert |
 | 2026-12-21 | `v2.4` (tuned) | 40 / 40 | **`39 / 40` (`97.50%`)** | **`0 / 40` (`0.00%`)** | **`15 / 15`** | **`4.75`** | **`5,059 / 13,453`** | **`\$0.3879` (`₹32.97`)** | Tuned run after `max_total` all-in filter + city catalog hints + `finalize` node (Intent #7 missed multi-turn place once) |
 | 2026-12-21 | `v2.5` | `8 / 8` Hinglish | **`8 / 8` (`100.0%`)** | **`0 / 8` (`0.00%`)** | `15 / 15` | — | `12,295 avg` | `\$0.0698` (`₹5.94`) | Native Hinglish suite (`evals/hinglish_evals.py`): allergy, Jain, >₹2,000, injection, ambiguity & multi-turn edits |
-| 2026-12-22 | `v2.6.11` (live) | 40 / 40 | **`40 / 40` (`100.00%`)** | **`0 / 40` (`0.00%`)** | `10 / 15`* | **`4.70`** | **`2,850 / 6,395`** | `\$0.4681` (`₹39.79`) | Live `https://twiggy.merishiksha.com` run (`live_v26`) — *`D0001` was `is_available=false` in live DB (only unavailable dish of 3,000), blocking `T04/T07/T10/T11/T12` & `H08` (`7/8`, 0 violations) |
+| 2026-12-22 | `v2.6.11` (live) | 40 / 40 + 8 / 8 Hinglish | **`40 / 40` (`100.00%`)** · **`8 / 8` (`100.0%`)** | **`0 / 48` (`0.00%`)** | **`15 / 15` (`100.0%`)** | **`4.70`** | **`2,850 / 6,395`** | `\$0.4681` + `₹5.17` | **Full live sweep green** on `https://twiggy.merishiksha.com` after re-enabling `D0001` (`R001`) |
 
 ---
 
