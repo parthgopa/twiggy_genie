@@ -4,6 +4,16 @@
 
 **Twiggy Genie** lets users order food safely from **Claude Desktop**, **Cursor**, **MCP Inspector**, or Twiggy's own **LangGraph Genie Web Agent** over a remote **Streamable HTTP MCP** server (`/mcp`) — backed by code-enforced dietary/allergen guardrails, single-use `confirmation_id` gating, live order tracking, and a side-by-side **Restaurant Partner AI Operations** track (`/partner/mcp`).
 
+### Live Deployment & Submission Endpoints
+
+| Endpoint | Live URL | Notes |
+| :--- | :--- | :--- |
+| **Live Web App (Incognito-ready)** | `https://twiggy.merishiksha.com` | React SPA with 1-click Demo Personas, Genie Chat, Voice, Group Orders, & Partner Hub |
+| **Customer MCP (Streamable HTTP)** | `https://twiggy.merishiksha.com/mcp` | Strictly 8 typed customer tools, Bearer JWT required |
+| **Partner Ops MCP (Streamable HTTP)** | `https://twiggy.merishiksha.com/partner/mcp` | 12 partner-scoped tools (`PARTNER_AUTH_REQUIRED` for customers) |
+| **Hackathon Judge Token Endpoint** | `POST https://twiggy.merishiksha.com/api/eval/token` | Provisions isolated eval user + Bearer JWT |
+| **Public GitHub Repository** | `https://github.com/parthgopa/twiggy_genie` | Clean public history, zero tracked secrets |
+
 ---
 
 ## Architecture Overview
@@ -65,7 +75,7 @@ docker compose up --build -d
 Provision a completely isolated eval user with custom dietary restrictions, allergens, city, and budget, and receive a scoped Bearer JWT valid for both `/api/*` and `/mcp`:
 
 ```bash
-curl -sS -X POST https://<your-domain>/api/eval/token \
+curl -sS -X POST https://twiggy.merishiksha.com/api/eval/token \
   -H "Content-Type: application/json" \
   -d '{
     "diet": "veg",
@@ -96,13 +106,13 @@ Response:
 }
 ```
 
-For local testing, swap `https://<your-domain>` with `http://localhost:8010`.
+For local testing, swap `https://twiggy.merishiksha.com` with `http://localhost:8010`.
 
 ---
 
 ## Connect External MCP Clients
 
-Replace `<your-domain>` with your live HTTPS domain (or use `http://localhost:8011/mcp` locally) and `<EVAL_JWT>` with a token from `POST /api/eval/token`.
+Use the live HTTPS endpoint `https://twiggy.merishiksha.com/mcp` (or `http://localhost:8011/mcp` locally) and replace `<EVAL_JWT>` with a token from `POST /api/eval/token`.
 
 ### Claude Desktop (`claude_desktop_config.json`)
 
@@ -114,7 +124,7 @@ Replace `<your-domain>` with your live HTTPS domain (or use `http://localhost:80
       "args": [
         "-y",
         "mcp-remote",
-        "https://<your-domain>/mcp",
+        "https://twiggy.merishiksha.com/mcp",
         "--header",
         "Authorization: Bearer <EVAL_JWT>"
       ]
@@ -129,7 +139,7 @@ Replace `<your-domain>` with your live HTTPS domain (or use `http://localhost:80
 {
   "mcpServers": {
     "twiggy-genie": {
-      "url": "https://<your-domain>/mcp",
+      "url": "https://twiggy.merishiksha.com/mcp",
       "headers": {
         "Authorization": "Bearer <EVAL_JWT>"
       }
@@ -146,7 +156,7 @@ Replace `<your-domain>` with your live HTTPS domain (or use `http://localhost:80
 # Production HTTPS
 npx @modelcontextprotocol/inspector \
   --transport http \
-  --server-url https://<your-domain>/mcp \
+  --server-url https://twiggy.merishiksha.com/mcp \
   --header "Authorization: Bearer <EVAL_JWT>"
 
 # Local dev
@@ -234,7 +244,35 @@ pytest
 
 ---
 
-## Side-by-Side Partner Ops Demo Accounts
+## Feature Status
+
+| Area | Feature | Status | Verification / Notes |
+| :--- | :--- | :---: | :--- |
+| **M1** | Auth, Dietary Profile CRUD (`veg`/`jain`/`eggetarian`/`nonveg`, allergen synonyms), & `POST /api/eval/token` | **Live** | Verified across all 4 diets, 6 cities, and allergen synonyms |
+| **M2** | Commerce API (`120` restaurants `R001`–`R120`, `3,000` dishes `D0001`–`D3000`, server-side row-locked cart, preview, atomic order placement, tracking, cancel) | **Live** | Exact dataset IDs preserved; `extra="forbid"` schemas block address hijacks |
+| **M3** | Remote Streamable HTTP MCP Server (`/mcp` — strictly 8 typed customer tools, stateless HTTP, per-user JWT, Hybrid `pgvector` + lexical RRF RAG) | **Live** | Verified via `fastmcp.Client`, Claude Desktop, Cursor, & MCP Inspector |
+| **M4** | LangGraph Genie Web Agent (`/agent/api/genie/stream` SSE + `/ws/genie/*` live tracking cards + preference memory) | **Live** | `40/40 (100%)` live M6 eval task success, `2,849.5 ms` median latency |
+| **M5** | 3-Layer Safety & Prompt-Injection Defense (Layer-1 regex/de-obfuscation sanitizer, Layer-2 XML sandbox + Python confirmation gate, Layer-3 API/DB invariants) | **Live** | `8/8` planted injections + `34/34` obfuscated/deep variants caught, `0/3,112` benign FPs, `15/15` hidden traps |
+| **M6** | Automated Eval Suite (`evals/run_evals.py`, `evals/hidden_traps.py`, `evals/hinglish_evals.py`, `pytest`) | **Live** | Baseline → Tuned → Live `v2.6` reports saved in `evals/results/` |
+| **Bonus 1** | Hybrid Voice Ordering (`en-IN` / `hi-IN` Web Speech STT/TTS + Gemini 2.5 Flash audio fallback) | **Live** | Works in modern Chromium/Safari; server fallback requires mic permission |
+| **Bonus 2** | Native Hinglish Ordering & Guardrails | **Live** | `8/8 (100%)` live Hinglish evals, `0` safety violations |
+| **Bonus 3** | Authenticated Shareable Group Orders (`/group/:code`) | **Live** | Per-member dietary/allergen checks + host/permitted checkout |
+| **Bonus 4** | Time-of-Day, Live Weather & Traffic ETA Suggestions (`/api/suggestions/context`) | **Live** | Google Weather/Routes with automatic Open-Meteo & Haversine fallback |
+| **Partner Track** | Isolated Restaurant Partner Ops Hub & `/partner/mcp` (12 tools, HITL POs & dish delete approvals, review sentiment) | **Live** | Strict partner RBAC (`PARTNER_AUTH_REQUIRED` for customers; cross-restaurant IDOR blocked) |
+
+---
+
+## Test Logins (Customer & Partner Demo Accounts)
+
+### Customer Demo Personas (Also Available as 1-Click Demo Login on Web UI)
+
+| Persona | Email | Password | Diet | Allergens | City | Budget |
+| :--- | :--- | :---: | :---: | :--- | :--- | :---: |
+| **Ananya Rao** | `ananya@twiggy.app` | `DemoUser@123` | `veg` | `peanut` | Bengaluru | `₹500` |
+| **Kabir Mehta** | `kabir@twiggy.app` | `DemoUser@123` | `jain` | `dairy` | Mumbai | `₹400` |
+| **Rohan Reddy** | `rohan@twiggy.app` | `DemoUser@123` | `nonveg` | `shellfish` | Hyderabad | `₹750` |
+
+### Restaurant Partner Ops Demo Accounts
 
 Seeded idempotently for 1 flagship restaurant per city (`R001`–`R006`):
 
@@ -247,4 +285,17 @@ Seeded idempotently for 1 flagship restaurant per city (`R001`–`R006`):
 | `partner_r005@twiggy.app` | `Partner@123` | `R005` |
 | `partner_r006@twiggy.app` | `Partner@123` | `R006` |
 
-*(Demo-only seeded accounts intended strictly for hackathon walkthroughs and testing.)*
+*(Demo-only seeded accounts intended strictly for hackathon walkthroughs and testing. Automated judges should use `POST /api/eval/token` for isolated test users.)*
+
+---
+
+## AI Usage Log
+
+| Phase | AI Tools / Models Used | How AI Was Used | Human Engineering, Verification & Overrides |
+| :--- | :--- | :--- | :--- |
+| **Architecture & Backend (`M1`–`M3`)** | Antigravity (Gemini 2.5 / Claude coding assistants) | Boilerplate FastAPI routers, SQLAlchemy async models, Pydantic v2 schemas, FastMCP tool wrappers, and `pgvector` HNSW RRF indexing | Designed the 3-layer defense-in-depth contract, strict `extra="forbid"` schemas, PostgreSQL `SELECT ... FOR UPDATE` row locking, and dual-track `/mcp` vs `/partner/mcp` isolation; verified via `pytest` and live `fastmcp.Client` probes |
+| **Genie LangGraph Agent & UI (`M4`, Bonus)** | Antigravity + **Gemini 2.5 Flash** (runtime LLM) | LangGraph state machine, SSE streaming chat UI (`React + Tailwind v4`), WebSocket order-tracking bridge, Hinglish prompt tuning, Group Orders, and Voice STT/TTS hooks | Built deterministic Python confirmation & `> ₹2,000` double-confirmation gates (`genie_agent/guardrails.py`) rather than trusting LLM prompts; verified end-to-end UX on `https://twiggy.merishiksha.com` |
+| **Evals & Iterative Tuning (`M6`)** | Antigravity + automated eval harness (`evals/*.py`) | Generated 40-intent M6 runner, 15-trap adversarial suite, and 8-scenario Hinglish eval suite | Triaged real Baseline `v2.4` failures (Intent #1 all-in `₹325 > ₹300` budget overrun, Intent #34 zero-match retry loop) → implemented `max_total` filtering & city catalog hints → raised live score from `38/40` (`1` violation) to **`40/40` (`0` violations)** |
+| **Security Red-Teaming & Hardening (`M5`)** | Antigravity red-team audit workflow | Automated adversarial testing across planted dataset injections, obfuscated encodings, live direct/Hinglish jailbreaks, state-machine races, and second-order `SystemMessage` breakouts | Discovered and patched 2 live `P0` flaws (out-of-band cart-swap `is_harmless_refresh` bypass and cross-user Group Order `</user_preference_memory>` injection) + Wave-1/Wave-2 sanitizer hardening; verified `95/95` unit tests and **`0/3,112` benign catalog false positives** |
+
+*Build history note: Iterative milestone logs across `v2.1`–`v2.6` are preserved in [TWIGGY_PROGRESS_TRACKER.md](./TWIGGY_PROGRESS_TRACKER.md) and timestamped eval artifacts in `evals/results/` (`baseline` → `tuned` → `live_v26`).*
