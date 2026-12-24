@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import os
 import re
 import time
@@ -47,7 +48,8 @@ else:
     from observability import get_langfuse_callbacks, trace_context
 
 MAX_TOOL_STEPS = 8
-_MAX_HISTORY_MESSAGES = 24
+_MAX_HISTORY_MESSAGES = 20
+_COLLAPSIBLE_TOOLS = frozenset({"search_restaurants", "get_menu"})
 _TOKEN_CHUNK_RE = re.compile(r"\S+\s*")
 
 EventCallback = Callable[[str, dict[str, Any]], Awaitable[None]]
@@ -285,6 +287,213 @@ def _extract_usage_tokens(response: Any) -> tuple[int, int]:
     return 0, 0
 
 
+def _project_dish_for_llm(dish: dict[str, Any], *, drop_restaurant_id: bool = False) -> dict[str, Any]:
+    """Strip UI-only/redundant keys from a dish payload sent to the LLM while keeping safety fields."""
+    out: dict[str, Any] = {}
+    has_photo = bool(dish.get("image_url"))
+    for key, val in dish.items():
+        if key in ("image_url", "slug"):
+            continue
+        if drop_restaurant_id and key == "restaurant_id":
+            continue
+        if key == "blocked_reasons" and isinstance(val, list) and len(val) == 0:
+            continue
+        if key == "allergens" and isinstance(val, list) and len(val) == 0:
+            continue
+        out[key] = val
+    if has_photo:
+        out["has_photo"] = True
+    return out
+
+
+def _project_restaurant_for_llm(rest: dict[str, Any]) -> dict[str, Any]:
+    """Keep distance/travel/ETA/photo-availability and safety fields; drop raw image_url, lat/lng, slug."""
+    out: dict[str, Any] = {}
+    has_photo = bool(rest.get("image_url"))
+    for key, val in rest.items():
+        if key in ("image_url", "lat", "lng", "slug"):
+            continue
+        if key == "sample_dishes" and isinstance(val, list):
+            out[key] = [
+                _project_dish_for_llm(d, drop_restaurant_id=True) if isinstance(d, dict) else d
+                for d in val
+            ]
+            continue
+        out[key] = val
+    if has_photo:
+        out["has_photo"] = True
+    return out
+
+
+def _project_tool_payload_for_llm(tool_name: str, payload: Any) -> Any:
+    """Create an LLM-only token-lean copy of a successful tool payload.
+
+    NEVER mutates `payload`, so `captured_cart`/`captured_preview`/`captured_order`
+    and SSE events keep full `image_url` and metadata for the frontend UI.
+    Errors (`ok=False`) and all security/guardrail fields are preserved verbatim.
+    """
+    if not isinstance(payload, dict) or not payload.get("ok", False):
+        return payload
+
+    out: dict[str, Any] = {}
+    for key, val in payload.items():
+        if key == "sanitization" and isinstance(val, dict):
+            if not val.get("injection_detected") and not val.get("flags"):
+                continue
+        if key in ("image_url", "restaurant_image_url"):
+            if val:
+                out["has_photo"] = True
+            continue
+        if key in ("lat", "lng", "slug", "restaurant_slug"):
+            continue
+        if key in ("warnings", "blocked_reasons") and isinstance(val, list) and len(val) == 0:
+            continue
+        if tool_name == "search_restaurants" and key == "restaurants" and isinstance(val, list):
+            out[key] = [_project_restaurant_for_llm(r) if isinstance(r, dict) else r for r in val]
+            continue
+        if tool_name == "get_menu" and key == "restaurant" and isinstance(val, dict):
+            out[key] = _project_restaurant_for_llm(val)
+            continue
+        if tool_name == "get_menu" and key == "dishes" and isinstance(val, list):
+            out[key] = [
+                _project_dish_for_llm(d, drop_restaurant_id=True) if isinstance(d, dict) else d
+                for d in val
+            ]
+            continue
+        if key == "cart" and isinstance(val, dict):
+            out[key] = _project_cart_or_order_for_llm(val)
+            continue
+        if key == "items" and isinstance(val, list):
+            out[key] = [
+                _project_dish_for_llm(item, drop_restaurant_id=True) if isinstance(item, dict) else item
+                for item in val
+            ]
+            continue
+        out[key] = val
+    return out
+
+
+def _project_cart_or_order_for_llm(obj: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    has_photo = bool(obj.get("restaurant_image_url") or obj.get("image_url"))
+    for key, val in obj.items():
+        if key in ("image_url", "restaurant_image_url", "lat", "lng", "slug", "restaurant_slug"):
+            continue
+        if key in ("warnings", "blocked_reasons") and isinstance(val, list) and len(val) == 0:
+            continue
+        if key == "items" and isinstance(val, list):
+            out[key] = [
+                _project_dish_for_llm(item, drop_restaurant_id=True) if isinstance(item, dict) else item
+                for item in val
+            ]
+            continue
+        out[key] = val
+    if has_photo:
+        out["has_photo"] = True
+    return out
+
+
+def _extract_xml_tool_json(content: str) -> Optional[dict[str, Any]]:
+    if not isinstance(content, str) or "<untrusted_restaurant_data" not in content:
+        return None
+    start = content.find("\n")
+    end = content.rfind("\n</untrusted_restaurant_data>")
+    if start == -1 or end == -1 or end <= start:
+        return None
+    try:
+        parsed = json.loads(content[start + 1 : end])
+        return parsed if isinstance(parsed, dict) else None
+    except ValueError:
+        return None
+
+
+def _summarize_collapsed_tool_message(tool_name: str, parsed: dict[str, Any], reason: str) -> str:
+    """Build a tiny XML-sandboxed placeholder preserving key distance/ETA/photo facts."""
+    summary: dict[str, Any] = {"ok": True, "collapsed": True, "note": reason}
+    if tool_name == "search_restaurants":
+        restaurants = parsed.get("restaurants")
+        if isinstance(restaurants, list):
+            summary["restaurants"] = [
+                {
+                    k: r[k]
+                    for k in ("id", "name", "distance_km", "travel_minutes", "estimated_eta_minutes", "is_open", "has_photo")
+                    if k in r
+                }
+                for r in restaurants
+                if isinstance(r, dict)
+            ]
+    elif tool_name == "get_menu":
+        rest = parsed.get("restaurant")
+        if isinstance(rest, dict):
+            summary["restaurant"] = {
+                k: rest[k]
+                for k in ("id", "name", "distance_km", "travel_minutes", "estimated_eta_minutes", "is_open", "has_photo")
+                if k in rest
+            }
+        dishes = parsed.get("dishes")
+        if isinstance(dishes, list):
+            summary["dish_count"] = len(dishes)
+            summary["any_dish_photo"] = any(bool(d.get("has_photo") or d.get("image_url")) for d in dishes if isinstance(d, dict))
+    return wrap_untrusted_tool_data(tool_name, summary)
+
+
+def _collapse_stale_tool_messages(messages: list[BaseMessage]) -> list[BaseMessage]:
+    """Build a token-lean message list for the LLM without mutating graph state or breaking tool_call_id pairing."""
+    latest_ok_by_tool: dict[str, int] = {}
+    latest_commit_idx = -1
+
+    for idx, msg in enumerate(messages):
+        if not isinstance(msg, ToolMessage):
+            continue
+        tname = str(getattr(msg, "name", "") or "")
+        if tname in ("preview_order", "place_order"):
+            parsed = _extract_xml_tool_json(str(msg.content or ""))
+            if parsed and parsed.get("ok", False):
+                latest_commit_idx = idx
+        elif tname in _COLLAPSIBLE_TOOLS:
+            parsed = _extract_xml_tool_json(str(msg.content or ""))
+            if parsed and parsed.get("ok", False):
+                latest_ok_by_tool[tname] = idx
+
+    if not latest_ok_by_tool:
+        return messages
+
+    projected: list[BaseMessage] = []
+    for idx, msg in enumerate(messages):
+        if not isinstance(msg, ToolMessage):
+            projected.append(msg)
+            continue
+        tname = str(getattr(msg, "name", "") or "")
+        if tname not in _COLLAPSIBLE_TOOLS:
+            projected.append(msg)
+            continue
+
+        superseded_by_same = idx < latest_ok_by_tool.get(tname, -1)
+        superseded_by_order = idx < latest_commit_idx
+        if not (superseded_by_same or superseded_by_order):
+            projected.append(msg)
+            continue
+
+        parsed = _extract_xml_tool_json(str(msg.content or ""))
+        if not parsed or not parsed.get("ok", False):
+            projected.append(msg)
+            continue
+
+        reason = (
+            f"Superseded by newer {tname} result."
+            if superseded_by_same
+            else "Collapsed after order preview/placement; key distance, ETA, and photo availability retained."
+        )
+        projected.append(
+            ToolMessage(
+                content=_summarize_collapsed_tool_message(tname, parsed, reason),
+                tool_call_id=msg.tool_call_id,
+                name=tname,
+            )
+        )
+    return projected
+
+
 def _build_initial_messages(
     *,
     system_prompt: str,
@@ -426,13 +635,14 @@ async def run_genie_turn(
 
     async def agent_node(state: _GenieGraphState) -> dict[str, Any]:
         nonlocal total_input_tokens, total_output_tokens
+        llm_messages = _collapse_stale_tool_messages(state["messages"])
         if pass_config:
             response = await llm_with_tools.ainvoke(
-                state["messages"],
+                llm_messages,
                 config={"callbacks": callbacks},
             )
         else:
-            response = await llm_with_tools.ainvoke(state["messages"])
+            response = await llm_with_tools.ainvoke(llm_messages)
 
         inp_tokens, out_tokens = _extract_usage_tokens(response)
         total_input_tokens += inp_tokens
@@ -638,7 +848,8 @@ async def run_genie_turn(
                 },
             )
 
-            wrapped_payload = wrap_untrusted_tool_data(tool_name, result)
+            llm_payload = _project_tool_payload_for_llm(tool_name, result)
+            wrapped_payload = wrap_untrusted_tool_data(tool_name, llm_payload)
             tool_messages.append(
                 ToolMessage(
                     content=wrapped_payload,
@@ -680,7 +891,7 @@ async def run_genie_turn(
             )
         )
         # Drop any trailing unfinished AIMessage containing unanswered tool_calls before invoking base LLM
-        clean_msgs = list(state["messages"])
+        clean_msgs = list(_collapse_stale_tool_messages(state["messages"]))
         if clean_msgs and isinstance(clean_msgs[-1], AIMessage) and getattr(clean_msgs[-1], "tool_calls", None):
             clean_msgs = clean_msgs[:-1]
         clean_msgs.append(nudge)

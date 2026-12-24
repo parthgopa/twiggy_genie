@@ -247,7 +247,7 @@ async def _load_recent_history(
         rows,
         existing_summary=existing_summary,
         summary_upto_id=upto_id,
-        keep_recent=8,
+        keep_recent=6,
     )
     if hasattr(session_or_id, "context_summary") and (
         updated_summary != existing_summary or new_upto != upto_id
