@@ -899,7 +899,24 @@ export function VoiceLabPage() {
               />
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => {
+                  if (sttRecording) {
+                    if (mediaRecorderRef.current) {
+                      mediaRecorderRef.current.onstop = null
+                      try {
+                        mediaRecorderRef.current.stop()
+                      } catch {
+                        // ignore stop errors
+                      }
+                      mediaRecorderRef.current = null
+                    }
+                    mediaStreamRef.current?.getTracks().forEach((t) => t.stop())
+                    mediaStreamRef.current = null
+                    chunksRef.current = []
+                    setSttRecording(false)
+                  }
+                  fileInputRef.current?.click()
+                }}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-surface px-3.5 py-2.5 text-xs font-semibold text-on-surface transition hover:bg-surface-oat"
               >
                 <HiMiniArrowUpTray className="h-4 w-4" />

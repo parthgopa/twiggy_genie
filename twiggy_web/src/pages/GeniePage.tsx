@@ -14,7 +14,7 @@ import {
   HiMiniTrash,
   HiMiniUserGroup,
 } from 'react-icons/hi2'
-import { TbClock, TbCloudRain, TbLoader2, TbSun, TbTemperature, TbWand } from 'react-icons/tb'
+import { TbClock, TbCloudRain, TbLoader2, TbSun, TbTemperature } from 'react-icons/tb'
 import { CustomerShell } from '../components/layout/CustomerShell'
 import { LiveOrderCard } from '../components/genie/LiveOrderCard'
 import { OrderHistoryCards, type OrderHistoryCardData } from '../components/genie/OrderHistoryCards'
@@ -190,7 +190,6 @@ export default function GeniePage() {
   const [voiceActive, setVoiceActive] = useState(false)
   const [voiceMode, setVoiceMode] = useState<'idle' | 'speech' | 'gemini' | 'transcribing'>('idle')
   const [voiceSeconds, setVoiceSeconds] = useState(0)
-  const [preferGeminiVoice, setPreferGeminiVoice] = useState(() => !isSpeechRecognitionSupported())
   const [speakingMsgId, setSpeakingMsgId] = useState<string | number | null>(null)
   const [toast, setToast] = useState<ToastMessage | null>(null)
 
@@ -563,6 +562,29 @@ export default function GeniePage() {
       const inputMode = modeOverride ?? inputModeRef.current
       inputModeRef.current = 'text'
 
+      // Automatically abort any active voice listener / recorder when sending so late callbacks
+      // can NEVER refill the textarea with the previous input after send.
+      if (voiceListenerRef.current) {
+        try {
+          voiceListenerRef.current.abort()
+        } catch {
+          // ignore abort errors
+        }
+        voiceListenerRef.current = null
+        setVoiceActive(false)
+        setVoiceMode('idle')
+      }
+      if (audioRecorderRef.current) {
+        try {
+          audioRecorderRef.current.cancel()
+        } catch {
+          // ignore cancel errors
+        }
+        audioRecorderRef.current = null
+        setVoiceActive(false)
+        setVoiceMode('idle')
+      }
+
       stopSpeaking()
       setSpeakingMsgId(null)
 
@@ -853,43 +875,65 @@ export default function GeniePage() {
     }
   }, [token, navigate, showToast])
 
-  const stopVoiceCapture = useCallback(async () => {
-    if (voiceMode === 'speech' && voiceListenerRef.current) {
-      voiceListenerRef.current.stop()
-      voiceListenerRef.current = null
-      setVoiceActive(false)
-      setVoiceMode('idle')
-      return
-    }
-
-    if (voiceMode === 'gemini' && audioRecorderRef.current) {
-      const recorder = audioRecorderRef.current
-      audioRecorderRef.current = null
-      setVoiceActive(false)
-      setVoiceMode('transcribing')
-      try {
-        const blob = await recorder.stop()
-        if (!token) return
-        const result = await transcribeVoiceAudio(blob, {
-          apiBaseUrl: GENIE_BASE_URL,
-          token,
-          locale,
-        })
-        if (result.transcript?.trim()) {
-          setInput((prev) => (prev ? `${prev} ${result.transcript.trim()}` : result.transcript.trim()))
-          inputModeRef.current = 'voice'
-          textareaRef.current?.focus()
-          showToast('info', `Transcribed via ${result.provider || 'Gemini Flash'}`)
-        } else {
-          showToast('info', 'No speech detected — please try again.')
-        }
-      } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Audio transcription failed')
-      } finally {
+  const stopVoiceCapture = useCallback(
+    async (autoSend = false) => {
+      if (voiceMode === 'speech' && voiceListenerRef.current) {
+        voiceListenerRef.current.stop()
+        voiceListenerRef.current = null
+        setVoiceActive(false)
         setVoiceMode('idle')
+        if (autoSend && input.trim()) {
+          void sendMessage(input, 'voice')
+        }
+        return
       }
-    }
-  }, [voiceMode, token, locale, showToast])
+
+      if (voiceMode === 'gemini' && audioRecorderRef.current) {
+        const recorder = audioRecorderRef.current
+        audioRecorderRef.current = null
+        setVoiceActive(false)
+        setVoiceMode('transcribing')
+        if (autoSend) {
+          unlockAudioPlayback()
+        }
+        const existingText = input.trim()
+        try {
+          const blob = await recorder.stop()
+          if (!token) return
+          const result = await transcribeVoiceAudio(blob, {
+            apiBaseUrl: GENIE_BASE_URL,
+            token,
+            locale,
+          })
+          const spoken = result.transcript?.trim() || ''
+          const combined = [existingText, spoken].filter(Boolean).join(' ').trim()
+          if (autoSend) {
+            if (combined) {
+              setInput('')
+              setVoiceMode('idle')
+              await sendMessage(combined, 'voice')
+              return
+            }
+            showToast('info', "Didn't catch that — please try speaking again.")
+            return
+          }
+          if (spoken) {
+            setInput((prev) => (prev ? `${prev} ${spoken}` : spoken))
+            inputModeRef.current = 'voice'
+            textareaRef.current?.focus()
+            showToast('info', 'Got it — ready to send!')
+          } else {
+            showToast('info', "Didn't catch that — please try speaking again.")
+          }
+        } catch {
+          showToast('error', "Couldn't catch that — please try speaking again.")
+        } finally {
+          setVoiceMode('idle')
+        }
+      }
+    },
+    [voiceMode, token, locale, showToast, input, sendMessage],
+  )
 
   const handleToggleMic = useCallback(() => {
     if (voiceMode === 'transcribing') return
@@ -902,8 +946,14 @@ export default function GeniePage() {
       return
     }
 
-    // Use Web Speech API for live captions unless user prefers Gemini Flash or browser lacks Web Speech
-    if (!preferGeminiVoice && isSpeechRecognitionSupported()) {
+    // Always use Gemini 2.5 Pro audio recording when MediaRecorder is available;
+    // fall back to Web Speech API only on browsers without MediaRecorder.
+    if (isMediaRecorderSupported()) {
+      void startGeminiRecording()
+      return
+    }
+
+    if (isSpeechRecognitionSupported()) {
       try {
         const baseText = input.trim()
         const listener = createVoiceListener({
@@ -911,6 +961,7 @@ export default function GeniePage() {
           interimResults: true,
           continuous: true,
           onTranscript: (transcript, isFinal) => {
+            if (voiceListenerRef.current !== listener) return
             const combined = baseText ? `${baseText} ${transcript}` : transcript
             setInput(combined)
             if (transcript.trim() || isFinal) {
@@ -918,22 +969,16 @@ export default function GeniePage() {
             }
           },
           onError: (code) => {
+            if (voiceListenerRef.current !== listener) return
             if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') {
               setVoiceActive(false)
               setVoiceMode('idle')
               voiceListenerRef.current = null
               showToast('error', 'Microphone permission denied. Please allow mic access.')
-              return
-            }
-            if (code !== 'aborted' && code !== 'no-speech' && isMediaRecorderSupported()) {
-              setVoiceActive(false)
-              setVoiceMode('idle')
-              voiceListenerRef.current = null
-              showToast('info', 'Switching to Gemini audio recorder for continuous capture.')
-              void startGeminiRecording()
             }
           },
           onEnd: () => {
+            if (voiceListenerRef.current !== listener) return
             setVoiceActive(false)
             setVoiceMode('idle')
             voiceListenerRef.current = null
@@ -945,18 +990,17 @@ export default function GeniePage() {
         setVoiceMode('speech')
         return
       } catch {
-        // Fallback directly to Gemini MediaRecorder
+        // Fall through to error toast below
       }
     }
 
-    void startGeminiRecording()
+    showToast('error', 'Voice recording is not supported in this browser.')
   }, [
     voiceMode,
     voiceActive,
     stopVoiceCapture,
     token,
     navigate,
-    preferGeminiVoice,
     input,
     locale,
     showToast,
@@ -1352,7 +1396,7 @@ export default function GeniePage() {
                   <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-error animate-pulse" />
                   <span className="truncate">
                     {voiceMode === 'gemini'
-                      ? 'Recording continuously for Gemini Flash'
+                      ? 'Listening… click Send or Stop when done'
                       : `Listening (${locale}) — won’t auto-close`}
                   </span>
                 </span>
@@ -1373,7 +1417,7 @@ export default function GeniePage() {
             {voiceMode === 'transcribing' && (
               <div className="mb-2 flex items-center gap-2 rounded-xl bg-surface-oat px-3 py-2 text-[12px] font-semibold text-on-surface">
                 <TbLoader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-                <span>Transcribing your voice accurately with Gemini Flash…</span>
+                <span>Understanding what you said…</span>
               </div>
             )}
 
@@ -1403,25 +1447,6 @@ export default function GeniePage() {
                   >
                     {locale}
                   </button>
-
-                  {isSpeechRecognitionSupported() && isMediaRecorderSupported() && (
-                    <button
-                      type="button"
-                      onClick={() => setPreferGeminiVoice((v) => !v)}
-                      title={
-                        preferGeminiVoice
-                          ? 'Using Gemini 2.5 Flash audio transcription'
-                          : 'Using live browser captions (click for Gemini Flash audio)'
-                      }
-                      className={`inline-flex items-center gap-1 rounded-xl border px-2 py-2 font-mono text-[10.5px] font-semibold transition-colors ${preferGeminiVoice
-                          ? 'border-primary/40 bg-surface-tint text-primary'
-                          : 'border-border-subtle bg-surface text-on-surface-muted hover:text-on-surface'
-                        }`}
-                    >
-                      <TbWand className="h-3.5 w-3.5" />
-                      {preferGeminiVoice ? 'AI' : 'Live'}
-                    </button>
-                  )}
                 </div>
 
                 <div className="flex items-center gap-1.5">
@@ -1444,8 +1469,14 @@ export default function GeniePage() {
 
                   <button
                     type="button"
-                    disabled={!input.trim() || streaming}
-                    onClick={() => void sendMessage(input)}
+                    disabled={(!input.trim() && voiceMode !== 'gemini') || streaming || voiceMode === 'transcribing'}
+                    onClick={() => {
+                      if (voiceMode === 'gemini') {
+                        void stopVoiceCapture(true)
+                        return
+                      }
+                      void sendMessage(input)
+                    }}
                     aria-label="Send message"
                     className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary text-on-primary shadow-xs transition hover:bg-primary-hover disabled:bg-surface-oat disabled:text-on-surface-muted"
                   >

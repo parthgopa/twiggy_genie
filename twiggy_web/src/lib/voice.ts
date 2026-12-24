@@ -107,9 +107,10 @@ export function createVoiceListener(options: VoiceListenerOptions): VoiceListene
     throw new Error("Web Speech Recognition is not supported in this browser.");
   }
 
-  const keepAlive = options.continuous ?? true;
+  let keepAlive = options.continuous ?? true;
   let shouldKeepListening = false;
   let active = false;
+  let disposed = false;
   let restartTimer: number | null = null;
   let accumulatedFinal = "";
   let sessionFinal = "";
@@ -131,6 +132,7 @@ export function createVoiceListener(options: VoiceListenerOptions): VoiceListene
     sessionFinal = "";
 
     inst.onresult = (event: SpeechRecognitionEventLike) => {
+      if (disposed) return;
       let finals = "";
       let interim = "";
       for (let i = 0; i < event.results.length; i += 1) {
@@ -155,6 +157,7 @@ export function createVoiceListener(options: VoiceListenerOptions): VoiceListene
     };
 
     inst.onerror = (event: SpeechRecognitionErrorEventLike) => {
+      if (disposed) return;
       const code = event.error || "speech_error";
       // Ignore harmless pause timeouts when continuous mode is active — onend will seamlessly restart
       if (keepAlive && shouldKeepListening && (code === "no-speech" || code === "aborted")) {
@@ -171,6 +174,7 @@ export function createVoiceListener(options: VoiceListenerOptions): VoiceListene
     };
 
     inst.onend = () => {
+      if (disposed) return;
       // Preserve finalized words from this browser recognition segment before auto-restarting
       if (sessionFinal) {
         accumulatedFinal = accumulatedFinal
@@ -211,6 +215,7 @@ export function createVoiceListener(options: VoiceListenerOptions): VoiceListene
 
   return {
     start: () => {
+      disposed = false;
       shouldKeepListening = true;
       active = true;
       accumulatedFinal = "";
@@ -230,9 +235,17 @@ export function createVoiceListener(options: VoiceListenerOptions): VoiceListene
       }
     },
     abort: () => {
+      disposed = true;
       shouldKeepListening = false;
       active = false;
+      accumulatedFinal = "";
+      sessionFinal = "";
       clearRestart();
+      if (recognition) {
+        recognition.onresult = null;
+        recognition.onerror = null;
+        recognition.onend = null;
+      }
       try {
         recognition?.abort();
       } catch {

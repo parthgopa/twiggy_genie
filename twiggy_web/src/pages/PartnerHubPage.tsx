@@ -696,12 +696,12 @@ export function PartnerHubPage() {
           setCopilotInput((prev) =>
             prev ? `${prev} ${result.transcript.trim()}` : result.transcript.trim(),
           )
-          showToast('info', `Transcribed via ${result.provider || 'Gemini Flash'}`)
+          showToast('info', 'Got it — ready to send!')
         } else {
-          showToast('info', 'No speech detected — please try again.')
+          showToast('info', "Didn't catch that — please try speaking again.")
         }
-      } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Audio transcription failed.')
+      } catch {
+        showToast('error', "Couldn't catch that — please try speaking again.")
       } finally {
         setVoiceMode('idle')
       }
@@ -736,7 +736,7 @@ export function PartnerHubPage() {
               setVoiceActive(false)
               setVoiceMode('idle')
               voiceListenerRef.current = null
-              showToast('info', 'Switching to Gemini audio recorder.')
+              showToast('info', 'Switching to voice recorder.')
               void startPartnerGeminiRecording()
             }
           },
@@ -1710,7 +1710,7 @@ export function PartnerHubPage() {
                         <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-error animate-pulse" />
                         <span className="truncate">
                           {voiceMode === 'gemini'
-                            ? 'Recording continuously for Gemini Flash'
+                            ? 'Listening… click Send or Stop when done'
                             : `Listening (${voiceLocale}) — won’t auto-close`}
                         </span>
                       </span>
@@ -1731,7 +1731,7 @@ export function PartnerHubPage() {
                   {voiceMode === 'transcribing' && (
                     <div className="mb-2 flex items-center gap-2 rounded-xl bg-surface-elevated px-3 py-2 text-[12px] font-semibold text-on-surface">
                       <TbLoader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-                      <span>Transcribing with Gemini Flash…</span>
+                      <span>Understanding what you said…</span>
                     </div>
                   )}
                   <form
