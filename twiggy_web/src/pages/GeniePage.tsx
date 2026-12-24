@@ -33,14 +33,16 @@ import { subscribeOrdersRealtime } from '../lib/realtime'
 import {
   createAudioRecorder,
   createVoiceListener,
+  createStreamingVoiceSpeaker,
   formatVoiceTimer,
   isMediaRecorderSupported,
   isSpeechRecognitionSupported,
-  isSpeechSynthesisSupported,
-  speakText,
+  speakTextWithGemini,
   stopSpeaking,
   transcribeVoiceAudio,
+  unlockAudioPlayback,
   type AudioRecorderController,
+  type StreamingVoiceSpeaker,
   type VoiceListenerController,
   type VoiceLocale,
 } from '../lib/voice'
@@ -533,14 +535,17 @@ export default function GeniePage() {
   }
 
   const handleSpeakMessage = (id: string | number, text: string) => {
-    if (!isSpeechSynthesisSupported()) return
     if (speakingMsgId === id) {
       stopSpeaking()
       setSpeakingMsgId(null)
       return
     }
+    if (!token) return
+    unlockAudioPlayback()
     setSpeakingMsgId(id)
-    speakText(text, {
+    void speakTextWithGemini(text, {
+      apiBaseUrl: GENIE_BASE_URL,
+      token,
       lang: locale,
       onEnd: () => setSpeakingMsgId(null),
     })
@@ -564,6 +569,22 @@ export default function GeniePage() {
       const nowIso = new Date().toISOString()
       const userMsgId = `u-${Date.now()}`
       const assistantMsgId = `a-${Date.now() + 1}`
+
+      // Voice-In → Voice-Out automation: always auto-speak voice inputs (even if Auto-Speak toggle is off),
+      // and start synthesizing sentence 1 in the background as soon as it streams in!
+      const shouldAutoSpeak = inputMode === 'voice' || autoSpeak
+      let streamedReply = ''
+      let streamSpeaker: StreamingVoiceSpeaker | null = null
+      if (shouldAutoSpeak) {
+        unlockAudioPlayback()
+        setSpeakingMsgId(assistantMsgId)
+        streamSpeaker = createStreamingVoiceSpeaker({
+          apiBaseUrl: GENIE_BASE_URL,
+          token,
+          lang: locale,
+          onEnd: () => setSpeakingMsgId((prev) => (prev === assistantMsgId ? null : prev)),
+        })
+      }
 
       const userMsg: GenieMessageItem = {
         id: userMsgId,
@@ -695,6 +716,10 @@ export default function GeniePage() {
             if (event === 'token') {
               const delta = typeof data.delta === 'string' ? data.delta : ''
               if (!delta) return
+              streamedReply += delta
+              if (streamSpeaker) {
+                streamSpeaker.pushRawMarkdown(streamedReply)
+              }
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantMsgId ? { ...m, content: m.content + delta } : m,
@@ -746,12 +771,9 @@ export default function GeniePage() {
                 }),
               )
 
-              if (autoSpeak && spoken && isSpeechSynthesisSupported()) {
-                setSpeakingMsgId(assistantMsgId)
-                speakText(spoken, {
-                  lang: locale,
-                  onEnd: () => setSpeakingMsgId(null),
-                })
+              if (streamSpeaker) {
+                const finalSpoken = spoken || finalReply || streamedReply
+                streamSpeaker.finish(finalSpoken)
               }
               void loadSessions()
               return
@@ -891,7 +913,7 @@ export default function GeniePage() {
           onTranscript: (transcript, isFinal) => {
             const combined = baseText ? `${baseText} ${transcript}` : transcript
             setInput(combined)
-            if (isFinal) {
+            if (transcript.trim() || isFinal) {
               inputModeRef.current = 'voice'
             }
           },
@@ -1105,7 +1127,7 @@ export default function GeniePage() {
               )}
               <span className="hidden sm:inline">Invite Friends</span>
             </button>
-            {isSpeechSynthesisSupported() && (
+            {true && (
               <button
                 type="button"
                 aria-label={autoSpeak ? 'Disable auto-speak' : 'Enable auto-speak'}
@@ -1287,7 +1309,7 @@ export default function GeniePage() {
                           />
                         )}
 
-                      {msg.content && isSpeechSynthesisSupported() && (
+                      {msg.content && (
                         <div className="mt-2 flex items-center justify-end border-t border-border-subtle/60 pt-1.5">
                           <button
                             type="button"

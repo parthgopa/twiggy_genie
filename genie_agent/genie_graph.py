@@ -326,7 +326,7 @@ def _build_llm(llm_override: Optional[Any]) -> Any:
             return llm_override.bind_tools(GENIE_TOOLS)
         return llm_override
 
-    model_name = os.getenv("GENIE_MODEL", "gemini-2.5-flash")
+    model_name = os.getenv("GENIE_MODEL", "gemini-3.5-flash-lite")
     base_llm = ChatGoogleGenerativeAI(
         model=model_name,
         temperature=0.1,
@@ -667,7 +667,7 @@ async def run_genie_turn(
             llm_override
             if llm_override is not None
             else ChatGoogleGenerativeAI(
-                model=os.getenv("GENIE_MODEL", "gemini-2.5-flash"),
+                model=os.getenv("GENIE_MODEL", "gemini-3.5-flash-lite"),
                 temperature=0.1,
             )
         )
@@ -716,7 +716,7 @@ async def run_genie_turn(
             metadata={
                 "city": user.city,
                 "diet": user.diet,
-                "model": os.getenv("GENIE_MODEL", "gemini-2.5-flash"),
+                "model": os.getenv("GENIE_MODEL", "gemini-3.5-flash-lite"),
             },
         ):
             final_state = await compiled_graph.ainvoke(

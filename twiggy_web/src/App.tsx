@@ -9,6 +9,7 @@ import GroupOrderPage from './pages/GroupOrderPage'
 import { OrdersProfilePage } from './pages/OrdersProfilePage'
 import { PartnerHubPage } from './pages/PartnerHubPage'
 import RestaurantDetailPage from './pages/RestaurantDetailPage'
+import VoiceLabPage from './pages/VoiceLabPage'
 
 function WarmLoadingSplash() {
   return (
@@ -106,6 +107,7 @@ export function App() {
       />
       <Route path="/group" element={<GroupOrderPage />} />
       <Route path="/group/:code" element={<GroupOrderPage />} />
+      <Route path="/voice" element={<VoiceLabPage />} />
       <Route
         path="/partner"
         element={

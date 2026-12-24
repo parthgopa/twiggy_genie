@@ -389,15 +389,75 @@ export interface SpeakTextOptions {
   onEnd?: () => void;
 }
 
+export interface SpeakWithGeminiOptions extends SpeakTextOptions {
+  apiBaseUrl: string;
+  token: string;
+  voiceName?: string;
+}
+
+let activeGeminiAudio: HTMLAudioElement | null = null;
+const geminiTtsUrlCache = new Map<string, string>();
+const geminiTtsInflight = new Map<string, Promise<string>>();
+let speakGeneration = 0;
+
+// Tiny silent WAV data URI used to unlock autoplay inside a user gesture (mic / send click).
+const SILENT_WAV_DATA_URI =
+  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+
+export function unlockAudioPlayback(): void {
+  try {
+    const a = new Audio(SILENT_WAV_DATA_URI);
+    a.volume = 0;
+    void a.play().catch(() => {
+      // Ignore autoplay errors in headless/restricted browsers.
+    });
+  } catch {
+    // Ignore
+  }
+}
+
 export function stopSpeaking(): void {
-  if (!isSpeechSynthesisSupported()) return;
-  window.speechSynthesis.cancel();
+  speakGeneration += 1;
+  if (activeGeminiAudio) {
+    try {
+      activeGeminiAudio.pause();
+      activeGeminiAudio.currentTime = 0;
+    } catch {
+      // ignore pause errors
+    }
+    activeGeminiAudio = null;
+  }
+  if (isSpeechSynthesisSupported()) {
+    window.speechSynthesis.cancel();
+  }
+}
+
+/** Strip markdown, emojis, variation selectors, and INR symbols so neither AI TTS nor fallback ever reads emojis aloud. */
+export function cleanTextForSpeech(raw: string): string {
+  if (!raw) return "";
+  return raw
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^\s*(?:#{1,6}\s+|[-*•+]\s+|\d+\.\s+)/gm, "")
+    .replace(/[`*_~]+/g, "")
+    .replace(/₹\s*([0-9][0-9,]*(?:\.[0-9]+)?)/g, (_, amt: string) => `${amt.replace(/,/g, "")} rupees`)
+    .replace(/\p{Extended_Pictographic}/gu, " ")
+    .replace(/[\u{1F1E0}-\u{1F1FF}\u{FE0E}\u{FE0F}\u{200D}\u{20E3}]/gu, "")
+    .replace(/\|/g, ", ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export function speakText(text: string, options: SpeakTextOptions = {}): void {
-  if (!isSpeechSynthesisSupported()) return;
-  const cleaned = text.trim();
-  if (!cleaned) return;
+  if (!isSpeechSynthesisSupported()) {
+    options.onEnd?.();
+    return;
+  }
+  const cleaned = cleanTextForSpeech(text);
+  if (!cleaned) {
+    options.onEnd?.();
+    return;
+  }
   window.speechSynthesis.cancel();
 
   const utterance = new SpeechSynthesisUtterance(cleaned);
@@ -417,4 +477,255 @@ export function speakText(text: string, options: SpeakTextOptions = {}): void {
     utterance.onerror = () => options.onEnd?.();
   }
   window.speechSynthesis.speak(utterance);
+}
+
+/**
+ * Fetch (with in-memory cache + in-flight deduplication) a Gemini TTS WAV ObjectURL.
+ */
+async function fetchGeminiTtsUrl(
+  cleanedText: string,
+  options: SpeakWithGeminiOptions,
+): Promise<string> {
+  const cacheKey = `${options.voiceName ?? "default"}|${cleanedText}`;
+  const cached = geminiTtsUrlCache.get(cacheKey);
+  if (cached) return cached;
+
+  const inflight = geminiTtsInflight.get(cacheKey);
+  if (inflight) return inflight;
+
+  const promise = (async () => {
+    const base = options.apiBaseUrl.replace(/\/+$/, "");
+    const payload: Record<string, string> = { text: cleanedText };
+    if (options.voiceName) payload.voice_name = options.voiceName;
+
+    const resp = await fetch(`${base}/api/genie/tts`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${options.token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) {
+      throw new Error(`TTS HTTP ${resp.status}`);
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    geminiTtsUrlCache.set(cacheKey, url);
+    if (geminiTtsUrlCache.size > 40) {
+      const oldestKey = geminiTtsUrlCache.keys().next().value;
+      if (oldestKey) {
+        const oldUrl = geminiTtsUrlCache.get(oldestKey);
+        if (oldUrl) URL.revokeObjectURL(oldUrl);
+        geminiTtsUrlCache.delete(oldestKey);
+      }
+    }
+    return url;
+  })();
+
+  geminiTtsInflight.set(cacheKey, promise);
+  try {
+    return await promise;
+  } finally {
+    geminiTtsInflight.delete(cacheKey);
+  }
+}
+
+function playSingleAudioOrFallback(
+  urlPromise: Promise<string>,
+  cleanedText: string,
+  gen: number,
+  options: SpeakWithGeminiOptions,
+): Promise<void> {
+  return urlPromise
+    .then(
+      (url) =>
+        new Promise<void>((resolve) => {
+          if (gen !== speakGeneration) {
+            resolve();
+            return;
+          }
+          const audio = new Audio(url);
+          activeGeminiAudio = audio;
+          audio.onended = () => {
+            if (activeGeminiAudio === audio) activeGeminiAudio = null;
+            resolve();
+          };
+          audio.onerror = () => {
+            if (activeGeminiAudio === audio) activeGeminiAudio = null;
+            if (gen === speakGeneration) {
+              speakText(cleanedText, { lang: options.lang, onEnd: () => resolve() });
+            } else {
+              resolve();
+            }
+          };
+          audio.play().catch(() => {
+            if (activeGeminiAudio === audio) activeGeminiAudio = null;
+            if (gen === speakGeneration) {
+              speakText(cleanedText, { lang: options.lang, onEnd: () => resolve() });
+            } else {
+              resolve();
+            }
+          });
+        }),
+    )
+    .catch(
+      () =>
+        new Promise<void>((resolve) => {
+          if (gen === speakGeneration) {
+            speakText(cleanedText, { lang: options.lang, onEnd: () => resolve() });
+          } else {
+            resolve();
+          }
+        }),
+    );
+}
+
+/**
+ * Play natural human-like speech via server-side Gemini TTS (default: gemini-3.8-flash-lite-tts),
+ * caching generated WAV ObjectURLs per text so replays cost ₹0. Falls back to browser speechSynthesis
+ * strictly if the API request fails or autoplay is blocked.
+ */
+export async function speakTextWithGemini(
+  text: string,
+  options: SpeakWithGeminiOptions,
+): Promise<void> {
+  const cleaned = cleanTextForSpeech(text).slice(0, 1000);
+  if (!cleaned) {
+    options.onEnd?.();
+    return;
+  }
+
+  stopSpeaking();
+  const gen = speakGeneration;
+  const urlPromise = fetchGeminiTtsUrl(cleaned, options);
+  await playSingleAudioOrFallback(urlPromise, cleaned, gen, options);
+  if (gen === speakGeneration) {
+    options.onEnd?.();
+  }
+}
+
+export interface StreamingVoiceSpeaker {
+  pushRawMarkdown: (fullRawText: string) => void;
+  finish: (finalSpokenOrMarkdown: string) => void;
+}
+
+const _FIRST_CHUNK_MIN_CHARS = 20;
+const _NEXT_CHUNK_MAX_CHARS = 260;
+
+/**
+ * Pipelined early-start TTS queue: as soon as the first sentence streams in,
+ * immediately starts generating its Gemini TTS audio in parallel while the LLM
+ * keeps streaming the rest of the reply. Plays sentence 1 the instant it is
+ * ready, then seamlessly plays queued prefetched sentences back-to-back.
+ */
+export function createStreamingVoiceSpeaker(
+  options: SpeakWithGeminiOptions,
+): StreamingVoiceSpeaker {
+  stopSpeaking();
+  const gen = speakGeneration;
+  let emittedCharLen = 0;
+  let finished = false;
+  let playing = false;
+  let enqueuedCount = 0;
+  const queue: Array<{ text: string; urlPromise: Promise<string> }> = [];
+
+  const drain = async (): Promise<void> => {
+    if (playing) return;
+    playing = true;
+    try {
+      while (queue.length > 0 && gen === speakGeneration) {
+        const next = queue.shift()!;
+        await playSingleAudioOrFallback(next.urlPromise, next.text, gen, options);
+      }
+    } finally {
+      playing = false;
+      if (finished && queue.length === 0 && gen === speakGeneration) {
+        options.onEnd?.();
+      }
+    }
+  };
+
+  const enqueueChunk = (rawChunk: string): void => {
+    const cleaned = rawChunk.trim().slice(0, 1000);
+    if (!cleaned || gen !== speakGeneration) return;
+    enqueuedCount += 1;
+    // Kick off Gemini TTS synthesis immediately in the background!
+    const urlPromise = fetchGeminiTtsUrl(cleaned, options);
+    // Attach a no-op rejection handler so prefetched errors don't fire unhandledrejection before drain() reads them
+    urlPromise.catch(() => {});
+    queue.push({ text: cleaned, urlPromise });
+    void drain();
+  };
+
+  const flushReadySentences = (cleanedFull: string, forceAll: boolean): void => {
+    if (gen !== speakGeneration) return;
+    let remaining = cleanedFull.slice(emittedCharLen);
+    if (!remaining.trim()) return;
+
+    while (remaining.length > 0) {
+      // Find first sentence end (. ! ? followed by space or end)
+      const minLen = enqueuedCount === 0 ? _FIRST_CHUNK_MIN_CHARS : 40;
+      const m = remaining.match(/[.!?](?=\s|$)/);
+      if (m && m.index !== undefined && m.index + 1 >= minLen) {
+        const splitAt = m.index + 1;
+        const piece = remaining.slice(0, splitAt);
+        enqueueChunk(piece);
+        emittedCharLen += splitAt;
+        // Skip whitespace after sentence boundary
+        const wsLen = cleanedFull.slice(emittedCharLen).match(/^\s*/)?.[0].length ?? 0;
+        emittedCharLen += wsLen;
+        remaining = cleanedFull.slice(emittedCharLen);
+        continue;
+      }
+
+      // Safety cap if LLM emits a very long run-on line without punctuation
+      if (remaining.length >= _NEXT_CHUNK_MAX_CHARS) {
+        const softBreak = remaining.lastIndexOf(",", _NEXT_CHUNK_MAX_CHARS);
+        const spaceBreak = remaining.lastIndexOf(" ", _NEXT_CHUNK_MAX_CHARS);
+        const splitAt = softBreak >= minLen ? softBreak + 1 : spaceBreak >= minLen ? spaceBreak : _NEXT_CHUNK_MAX_CHARS;
+        enqueueChunk(remaining.slice(0, splitAt));
+        emittedCharLen += splitAt;
+        const wsLen = cleanedFull.slice(emittedCharLen).match(/^\s*/)?.[0].length ?? 0;
+        emittedCharLen += wsLen;
+        remaining = cleanedFull.slice(emittedCharLen);
+        continue;
+      }
+
+      if (forceAll) {
+        enqueueChunk(remaining);
+        emittedCharLen = cleanedFull.length;
+      }
+      break;
+    }
+  };
+
+  return {
+    pushRawMarkdown(fullRawText: string): void {
+      if (finished || gen !== speakGeneration) return;
+      const cleanedFull = cleanTextForSpeech(fullRawText);
+      flushReadySentences(cleanedFull, false);
+    },
+    finish(finalSpokenOrMarkdown: string): void {
+      if (finished || gen !== speakGeneration) return;
+      finished = true;
+      const cleanedFull = cleanTextForSpeech(finalSpokenOrMarkdown);
+      // Only flush remaining tail if we already started speaking earlier chunks;
+      // otherwise speak the full final text in one shot.
+      if (enqueuedCount === 0) {
+        if (cleanedFull) {
+          enqueueChunk(cleanedFull);
+        } else {
+          options.onEnd?.();
+        }
+      } else {
+        if (cleanedFull.length > emittedCharLen) {
+          flushReadySentences(cleanedFull, true);
+        }
+        if (!playing && queue.length === 0) {
+          options.onEnd?.();
+        }
+      }
+    },
+  };
 }

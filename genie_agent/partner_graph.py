@@ -456,7 +456,7 @@ def _build_llm(llm_override: Optional[Any]) -> Any:
             return llm_override.bind_tools(PARTNER_TOOLS)
         return llm_override
 
-    model_name = os.getenv("GENIE_MODEL", "gemini-2.5-flash")
+    model_name = os.getenv("GENIE_MODEL", "gemini-3.5-flash-lite")
     base_llm = ChatGoogleGenerativeAI(
         model=model_name,
         temperature=0.1,
@@ -608,7 +608,7 @@ async def run_partner_turn(
             tags=["twiggy-partner-copilot", "langgraph"],
             metadata={
                 "partner_restaurant_id": user.partner_restaurant_id,
-                "model": os.getenv("GENIE_MODEL", "gemini-2.5-flash"),
+                "model": os.getenv("GENIE_MODEL", "gemini-3.5-flash-lite"),
             },
         ):
             final_state = await compiled_graph.ainvoke(
